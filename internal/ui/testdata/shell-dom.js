@@ -36,11 +36,13 @@ class TestElement {
   // A dialog opens and closes as a browser's does, and closing fires close.
   showModal() {this.open = true;}
   close() {if (!this.open) return; this.open = false; this.dispatchEvent({type: 'close'});}
-  // A frame's page: its header's dot, words and Copy chip, and its window.
+  // A frame's page: its header's dot, words and Copy chip, its tabs'
+  // unsaved markers, and its window.
   get contentDocument() {
     const page = testPages[this.dataset.path];
     if (!page) return null;
-    const ids = {'connection-dot': {getAttribute: () => page.tone}, 'connection-text': {textContent: page.words}, 'copy-chip': page.chip};
+    const ids = {'connection-dot': {getAttribute: () => page.tone}, 'connection-text': {textContent: page.words}, 'copy-chip': page.chip,
+      'tab-copy-unsaved': {hidden: !page.copyUnsaved}, 'tab-connection-unsaved': {hidden: !page.lanUnsaved}};
     return {getElementById: id => ids[id] || null};
   }
   // Its page, loaded: focusing it focuses the frame, as a browser's shell

@@ -37,7 +37,8 @@ func shellOf(ctx context.Context) *windowShell {
 	return s
 }
 
-// confirmQuitJS asks the shell to confirm quitting while a tab copies.
+// confirmQuitJS asks the shell to quit, which confirms first while a tab
+// copies or has unsaved edits.
 const confirmQuitJS = "typeof confirmQuit === 'function' && confirmQuit()"
 
 func runWindow(ctx context.Context, url string, quit func(), activate <-chan struct{}, create func(windowCallbacks) windowActions) error {

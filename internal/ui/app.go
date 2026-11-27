@@ -425,16 +425,6 @@ func (a *app) holder(self *tab, bind string, port uint16) (proxy.Holder, bool) {
 	return proxy.Holder{}, false
 }
 
-// busy is whether any tab is copying.
-func (a *app) busy() bool {
-	for _, t := range a.open() {
-		if t.server.copy != nil && t.server.copy.Busy() {
-			return true
-		}
-	}
-	return false
-}
-
 // live is whether the shell asked for the tabs since mark, waiting up to
 // wait for it to: a shell that is showing asks every second, and at once
 // when its window is shown.
@@ -451,11 +441,12 @@ func (a *app) live(mark time.Time, wait time.Duration) bool {
 	}
 }
 
-// confirmQuit is whether quitting asks the shell to confirm first: some
-// tab is copying and the shell asked for the tabs lately. A shell that
-// doesn't answer never holds quitting up.
+// confirmQuit is whether quitting asks the shell first: the shell asked
+// for the tabs lately, and knows whether any tab is copying or has
+// unsaved edits, which only its pages see. A shell that doesn't answer
+// never holds quitting up.
 func (a *app) confirmQuit() bool {
-	return !a.quitting.Load() && a.busy() && time.Since(time.Unix(0, a.seen.Load())) < 3*time.Second
+	return !a.quitting.Load() && time.Since(time.Unix(0, a.seen.Load())) < 3*time.Second
 }
 
 // tabView is a tab as the shell shows it.

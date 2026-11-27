@@ -198,6 +198,47 @@ async function checkQuit() {
   assert(!$('k-confirm').open && JSON.stringify(app.requests) === '[["quit",{}]]' && !$('ended').hidden, 'not copying, quit asked: ' + JSON.stringify(app.requests));
 }
 
+// A tab with unsaved edits asks before it closes or the app quits, even
+// when idle, and says which form; quitting names the tab when there are
+// several.
+async function checkUnsaved() {
+  const idle = {tone: 'off', words: 'Not connected.', chip: {hidden: true, className: 'chip off', textContent: ''}};
+  app.tabs = [tabEntry(1, 'Default'), tabEntry(2, 'Garden', {copying: true, active: true})];
+  testPages['/p/1/'] = {...idle, copyUnsaved: true};
+  testPages['/p/2/'] = {...idle, lanUnsaved: true};
+  app.requests = [];
+  await refresh();
+  await window.confirmQuit();
+  assert($('k-confirm').open && $('k-cbody').textContent === 'Garden is copying. Copy settings in Default have unsaved changes. The telescope address in Garden has unsaved changes. Quitting stops copying and every connection, and discards the unsaved changes.', 'quit ask: ' + $('k-cbody').textContent);
+  $('k-ccancel').dispatchEvent({type: 'click'});
+  // Idle with unsaved edits, closing asks; Cancel keeps the tab.
+  tabsShown()[0].parentElement.lastChild.dispatchEvent({type: 'click'});
+  await settle();
+  assert($('k-confirm').open && $('k-ctitle').textContent === 'Close Default?' && $('k-cbody').textContent === 'Copy settings have unsaved changes. Closing its tab discards them.' && $('k-cgo').textContent === 'Close tab', 'idle close ask: ' + $('k-cbody').textContent);
+  $('k-ccancel').dispatchEvent({type: 'click'});
+  await settle();
+  assert(app.requests.length === 0 && labels().length === 2, 'Cancel closed Default');
+  tabsShown()[1].parentElement.lastChild.dispatchEvent({type: 'click'});
+  await settle();
+  assert($('k-cbody').textContent === 'Garden is copying. The telescope address has unsaved changes. Closing its tab stops copying and its connection, and discards the unsaved changes.', 'copying close ask: ' + $('k-cbody').textContent);
+  $('k-cgo').dispatchEvent({type: 'click'});
+  await settle();
+  assert(JSON.stringify(labels()) === '["Default"]', 'Garden not closed: ' + labels());
+  // The last tab says it quits; alone, quitting names no tab.
+  tabsShown()[0].parentElement.lastChild.dispatchEvent({type: 'click'});
+  await settle();
+  assert($('k-cbody').textContent === 'Copy settings have unsaved changes. Closing its tab discards them, and quits the app, since it is the last tab.' && $('k-cgo').textContent === 'Close and quit', 'last: ' + $('k-cbody').textContent);
+  $('k-ccancel').dispatchEvent({type: 'click'});
+  await window.confirmQuit();
+  assert($('k-cbody').textContent === 'Copy settings have unsaved changes. Quitting discards them.', 'alone: ' + $('k-cbody').textContent);
+  $('k-ccancel').dispatchEvent({type: 'click'});
+  // Saved, nothing asks.
+  testPages['/p/1/'].copyUnsaved = false;
+  await window.confirmQuit();
+  await settle();
+  assert(!$('k-confirm').open && JSON.stringify(app.requests.at(-1)) === '["quit",{}]', 'saved, quit asked: ' + JSON.stringify(app.requests));
+}
+
 async function checkSwitchKeys() {
   app.tabs = [tabEntry(1, 'Default'), tabEntry(2, 'Garden'), tabEntry(3, 'Backyard')];
   await refresh();

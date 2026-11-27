@@ -270,3 +270,36 @@ test('a profile opened while the last close asks keeps the app and shows it', as
   await expect(page.locator('#ended')).toBeHidden();
   await expect(frameOf(page, 2).locator('#quit')).toBeEnabled();
 });
+
+test('Quit and closing a tab ask first while its page has unsaved changes', async ({ page, startApp }) => {
+  const app = await startApp({ 'config.json': lan() });
+  addGarden(app);
+  await openShell(page, app);
+  await page.getByRole('button', { name: 'Open a profile' }).click();
+  await row(page, 'Garden').click();
+  await expect(frameOf(page, 2).locator('#quit')).toBeEnabled();
+  await ptab(page, 'Default').click();
+  const address = frameOf(page, 1).locator('#lan-address');
+  await address.fill('127.0.0.1:1');
+  await expect(frameOf(page, 1).locator('#lan-cancel')).toBeVisible();
+
+  const dialog = page.locator('#k-confirm');
+  await page.evaluate(() => window.confirmQuit());
+  await expect(dialog).toBeVisible();
+  await expect(page.locator('#k-cbody')).toHaveText('The telescope address in Default has unsaved changes. Quitting discards them.');
+  await page.locator('#k-ccancel').click();
+  await expect(dialog).toBeHidden();
+
+  await page.getByRole('button', { name: 'Close Default' }).click();
+  await expect(dialog).toBeVisible();
+  await expect(page.locator('#k-cbody')).toHaveText('The telescope address has unsaved changes. Closing its tab discards them.');
+  await expect(page.locator('#k-cgo')).toHaveText('Close tab');
+  await page.locator('#k-ccancel').click();
+  await expect(page.locator('#profile-tabs').getByRole('tab')).toHaveCount(2);
+
+  // Back to the saved address, nothing asks.
+  await frameOf(page, 1).locator('#lan-cancel').click();
+  await page.getByRole('button', { name: 'Close Default' }).click();
+  await expect(page.locator('#profile-tabs').getByRole('tab')).toHaveCount(1);
+  expect(app.child.exitCode).toBe(null);
+});

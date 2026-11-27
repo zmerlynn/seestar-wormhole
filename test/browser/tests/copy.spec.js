@@ -705,3 +705,24 @@ test('an unsaved address stops Copy, Browse and Free up space until Save or Canc
   await tab(page, 'Copy').click();
   for (const name of waiting) await expect(button(page, name)).toBeEnabled();
 });
+
+test('Quit asks first while a form has unsaved changes', async ({ page, startApp }) => {
+  const app = await startApp(copying(false));
+  await openCopy(page, app.url);
+  await button(page, 'Change…').click();
+  await field(page, 'Leave out').fill('MyWorks');
+  const dialog = page.locator('#q-confirm');
+  await page.locator('#quit').click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('heading')).toHaveText('Quit seestar-wormhole?');
+  await expect(page.locator('#q-cbody')).toHaveText('Copy settings have unsaved changes. Quitting discards them.');
+  await expect(page.locator('#q-ccancel')).toBeFocused();
+  await page.locator('#q-ccancel').click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('#quit')).toBeFocused();
+  expect(app.child.exitCode).toBe(null);
+
+  await page.locator('#quit').click();
+  await page.locator('#q-cgo').click();
+  expect(await app.exited).toBe(0);
+});

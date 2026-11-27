@@ -2168,8 +2168,25 @@ $('start').addEventListener('click', () => {
 for (const [id,action] of [['save-password','password/save'],['forget','forget'],['retry-storage','retry-storage']]) {
   $(id).addEventListener('click', () => act(action));
 }
-// In the shell, Quit quits every tab, as the shell does.
-$('quit').addEventListener('click', () => framed && typeof window.top.confirmQuit === 'function' ? window.top.confirmQuit() : act('quit'));
+// In the shell, Quit quits every tab, as the shell does, which asks
+// first about unsaved edits; alone, the page asks itself.
+$('quit').addEventListener('click', () => {
+  if (framed && typeof window.top.confirmQuit === 'function') return window.top.confirmQuit();
+  const unsaved = unsavedLines();
+  if (!unsaved.length) return act('quit');
+  put('q-cbody', unsaved.join(' ') + ' Quitting discards them.');
+  put('q-cgo', $('quit').textContent);
+  $('q-confirm').showModal();
+});
+$('q-ccancel').addEventListener('click', () => $('q-confirm').close());
+$('q-cgo').addEventListener('click', () => {
+  $('q-confirm').close();
+  act('quit');
+});
+// Escape and Cancel close the dialog; focus goes back to Quit.
+$('q-confirm').addEventListener('close', () => {
+  if (!$('quit').disabled) $('quit').focus();
+});
 $('email').addEventListener('input', () => {
   $('password').value = '';
   const email = accountEmail();
