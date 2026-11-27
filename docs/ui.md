@@ -80,6 +80,11 @@ only the telescope's files, for Copy, Browse and Free up space.
   still answers (the line under the address says **Checking…**) and saves
   it only if it does; Copy, Browse and Free up space then use it. Otherwise
   the saved route stays.
+  While the address differs from the saved one, the Connection tab shows a
+  dot for unsaved changes, **Cancel** puts the saved address back, and
+  Copy's **Preview**, **Start copying** and **Check now**, Browse, and
+  **Preview what to delete** wait, saying **Save or cancel the address on
+  the Connection tab first.**
   On a Mac, when nothing answers at the address, Test or Save also says to
   enable seestar-wormhole in System Settings → Privacy & Security → Local
   Network, which macOS may be blocking; see [Local Network access](copying.md#things-to-know).
@@ -260,8 +265,13 @@ copying is doing, with
 them a summary of the settings, such as "Copying to ~/Seestar every 5 min,
 skipping logs and system files." **Copy settings…**, beside **Preview**, and
 **Change…**, after the summary, open the settings; **Cancel** or **Save**
-returns you to the button you pressed. You can't change the settings while
-copying runs, and **Copy settings…** is hidden then:
+returns you to the button you pressed. While the form differs from the
+saved settings, **Preview**, **Start copying** and **Check now** wait,
+saying **Save or cancel your changes to Copy settings first.**; the Copy
+tab shows a dot for unsaved changes, and Browse and Free up space say they
+use the saved settings. A blank pattern line isn't a change. You can't
+change the settings while copying runs, and **Copy settings…** is hidden
+then:
 
 - **Folder for your images.** Images are copied there in the same folders as
   on the telescope. Each folder has its own copy history, and each telescope
@@ -454,7 +464,8 @@ yet. Stop copying first, or keep those files out of the deletion, as with
 **Quit** quits the app: in every tab, browsing ends first, then copying, a
 preview or a delete stops and is waited for, then the connection, then the
 control page. A file partly copied is copied again next time. If any tab is
-copying, Quit asks once first. Closing the window does the same and waits for
+copying, or has unsaved Copy settings or an unsaved address, Quit asks once
+first and names them. Closing the window does the same and waits for
 the release. Logging out or shutting down also stops each connection first,
 as far as your system allows.
 
@@ -488,7 +499,8 @@ under the field.
 
 Select **×** on a tab, or press Delete on the selected tab, to close it.
 Closing a tab stops its copying and its connection and lets the profile
-open elsewhere. If the profile is copying or connected, it asks first.
+open elsewhere. If the profile is copying or connected, or has unsaved Copy
+settings or an unsaved address, it asks first.
 Closing the last tab quits the app.
 
 To open a profile directly, run `seestar-wormhole ui --profile Garden`.
