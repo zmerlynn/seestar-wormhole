@@ -598,6 +598,7 @@ function lanPick(t, address) {
   lanReach = null;
   lanError('');
   lanResult('Picked ' + (t.name || 'Seestar') + ' at ' + address + '. Test or Save to use it.');
+  unsavedGuard();
   $('lan-address').focus();
 }
 // Scan asks this network for Seestars the way the phone app does.
@@ -898,7 +899,10 @@ function copyTabs(s) {
   for (const tab of copyTabNames) {
     const button = $('tab-' + tab);
     button.disabled = !open;
-    if (open) button.removeAttribute('aria-describedby');
+    // An open Copy tab's description is its unsaved marker's.
+    if (open) {
+      if (tab !== 'copy') button.removeAttribute('aria-describedby');
+    }
     else if (button.getAttribute('aria-describedby') !== note) button.setAttribute('aria-describedby', note);
   }
   $('tabs-note').hidden = open || refused;
@@ -940,7 +944,7 @@ function browseFrame() {
   if (!state?.copy_unlocked) return;
   $('b-frame').hidden = false;
   const view = copyStatus?.browse_view;
-  if ($('b-frame').src && (view === browseView || currentTab !== 'browse')) return;
+  if ($('b-frame').src && (view === browseView || currentTab !== 'browse') || lanDirty()) return;
   browseView = view;
   $('b-frame').src = 'browse/';
 }
@@ -1121,6 +1125,7 @@ function openCopyForm(opener) {
   copyFormOpen = true;
   result('f-saved', '');
   renderSetup();
+  unsavedGuard();
   $('f-folder').focus();
 }
 // focusOpener puts focus back on the control that opened the form, or,
@@ -1138,6 +1143,7 @@ function closeCopyForm() {
   if (copySaved) copyFill(copySaved);
   showErrors({});
   renderSetup();
+  unsavedGuard();
   focusOpener();
 }
 // copySave sends the form; Save is disabled until the answer is in, so two
@@ -1217,6 +1223,7 @@ async function copyChoose(name) {
     if (data.folder) {
       $(id).value = data.folder;
       renderHistory();
+      unsavedGuard();
       showErrors({...shown, [name]: ''});
     }
   } catch (e) {
@@ -1589,6 +1596,7 @@ async function freePress(event, body) {
   await freeAction(body);
 }
 function freeFind(event) {
+  if (lanDirty()) return;
   return freePress(event, {
     action: 'find', days: $('x-days').value, trust: $('x-proof').value === 'state', ignore: $('x-proof').value === 'none',
     free_excludes: lines($('x-ex').value), free_includes: lines($('x-in').value)
@@ -1704,16 +1712,91 @@ function lostLine() {
     if (old) $(id).setAttribute('data-stale', '');
     else $(id).removeAttribute('data-stale');
   }
-  // Browse asks the server itself, so only the controls' loss stops it:
-  // inert keeps its loaded view but takes no click, key or focus.
-  for (const name of ['data-stale', 'inert']) {
-    if (controlsLost) $('b-frame').setAttribute(name, '');
-    else $('b-frame').removeAttribute(name);
-  }
   for (const id of staleActions) $(id).disabled = old;
   $('f-set').disabled = copyOn || old;
   freeCount();
   clearable();
+  unsavedGuard();
+}
+// Unsaved edits: the open Copy settings form, or the address on this
+// network, differing from what is saved, compared as Save sends them:
+// fields trimmed, numbers as numbers, and pattern lines without the blank
+// ones Save drops. Edited back to the saved value, a form is not unsaved.
+const patternLines = value => lines(value).map(l => l.replace(/\r$/, '')).filter(l => l.trim());
+const wholeNumber = value => /^[+-]?\d+$/.test(value.trim()) ? String(Number(value.trim())) : value;
+const sameLines = (a, b) => a.length === b.length && a.every((l, i) => l === b[i]);
+function copyDirty() {
+  const s = copySaved;
+  if (!s || !copyFormOpen) return false;
+  const v = copyInput();
+  return v.folder.trim() !== s.folder || v.history_dir.trim() !== (s.history_dir || '') ||
+    wholeNumber(v.interval) !== String(s.interval_minutes) || wholeNumber(v.files_at_once) !== String(s.files_at_once) ||
+    !sameLines(patternLines($('f-ex').value), s.excludes) || !sameLines(patternLines($('f-in').value), s.includes) ||
+    v.skip_built_in !== s.skip_built_in || v.start_copying !== s.start_copying || v.once !== !!s.once;
+}
+// lanDirty is whether the address typed on this network isn't the saved
+// one: the one its last Test reached, which Save saves, or else the
+// address as typed, on 445 without a port. A form locked by a run has
+// none.
+function lanDirty() {
+  if (routeChoice !== 'lan' || active || state?.copy_busy || !state?.settings) return false;
+  const typed = $('lan-address').value.trim(), saved = state.settings.lan_address || '';
+  if (!typed || !saved) return typed !== saved;
+  if (lanReach?.ok && lanReach.typed === typed) return !sameEndpoint(lanReach.address, saved);
+  const port = typed.startsWith('[') ? (typed.endsWith(']') ? ':445' : '') : typed.includes(':') ? '' : ':445';
+  const bare = !typed.startsWith('[') && typed.indexOf(':') !== typed.lastIndexOf(':');
+  return !sameEndpoint(bare ? '[' + typed + ']:445' : typed + port, saved);
+}
+const copyWait = 'Save or cancel your changes to Copy settings first.';
+const lanWait = 'Save or cancel the address on the Connection tab first.';
+// unsavedLines names the unsaved edits, for Quit and closing a tab.
+function unsavedLines() {
+  return [copyDirty() && 'Copy settings have unsaved changes.', lanDirty() && 'The telescope address has unsaved changes.'].filter(Boolean);
+}
+function describe(id, ids) {
+  if (ids === ($(id).getAttribute('aria-describedby') || '')) return;
+  if (ids) $(id).setAttribute('aria-describedby', ids);
+  else $(id).removeAttribute('aria-describedby');
+}
+// unsavedGuard turns off the actions that would use the saved settings
+// while a form has unsaved edits, says why beside them, and marks the
+// form's tab. Unsaved Copy settings stop Copy's runs, and Browse and Free
+// up space say they use the saved ones; an unsaved address stops all
+// three tabs, Browse's view included: inert keeps it but takes no click,
+// key or focus, as while the controls are lost.
+function unsavedGuard() {
+  const copy = copyDirty(), lan = lanDirty(), old = stale();
+  const wait = [lan && lanWait, copy && copyWait].filter(Boolean).join(' ');
+  put('c-wait', wait);
+  $('c-wait').hidden = !wait;
+  for (const id of ['c-start', 'c-check', 'c-pbtn']) {
+    $(id).disabled = old || !!wait;
+    describe(id, [id === 'c-pbtn' && 'c-pnote', wait && 'c-wait'].filter(Boolean).join(' '));
+  }
+  $('x-find').disabled = old || lan;
+  describe('x-find', lan ? 'x-find-note x-wait' : 'x-find-note');
+  $('x-wait').hidden = $('b-wait').hidden = !lan;
+  $('x-unsaved').hidden = $('b-unsaved').hidden = !copy;
+  for (const name of ['data-stale', 'inert']) {
+    if (controlsLost || lan) $('b-frame').setAttribute(name, '');
+    else $('b-frame').removeAttribute(name);
+  }
+  $('lan-cancel').hidden = !lan;
+  $('tab-copy-unsaved').hidden = !copy;
+  $('tab-connection-unsaved').hidden = !lan;
+  if (!$('tab-copy').disabled) describe('tab-copy', copy ? 'unsaved-note' : '');
+  describe('tab-connection', lan ? 'unsaved-note' : '');
+}
+// The LAN form's Cancel puts the saved address back, and drops the
+// result and error the typed one had.
+function lanCancel() {
+  const saved = state?.settings?.lan_address || '';
+  $('lan-address').value = saved;
+  if (!sameEndpoint(lanReach?.address, saved)) lanReach = null;
+  lanError('');
+  lanResult('');
+  controls();
+  $('lan-address').focus();
 }
 // copyRefresh reads copy's status; a failure leaves the last one shown,
 // since the wormhole's own poll reports a lost server. The header takes
@@ -2170,6 +2253,7 @@ $('lan-form').addEventListener('submit', e => {
   if (!$('lan-options').disabled) lanSave();
 });
 $('lan-test').addEventListener('click', lanTest);
+$('lan-cancel').addEventListener('click', lanCancel);
 $('lan-scan').addEventListener('click', lanScan);
 $('lan-when').addEventListener('change', lanWhenSave);
 $('copy-reach-go').addEventListener('click', goReach);
@@ -2222,7 +2306,11 @@ $('x-cgo').addEventListener('click', confirmDelete);
 $('x-confirm').addEventListener('close', () => {
   if (!$('x-go').hidden) $('x-go').focus();
 });
-$('lan-address').addEventListener('input', () => lanError(''));
+$('lan-address').addEventListener('input', () => {
+  lanError('');
+  unsavedGuard();
+});
+for (const event of ['input', 'change']) $('copy-form').addEventListener(event, unsavedGuard);
 document.addEventListener('click', openExternalLink);
 document.addEventListener('auxclick', openExternalLink);
 portsTable('ports', {}, true);

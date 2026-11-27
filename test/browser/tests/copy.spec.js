@@ -579,3 +579,129 @@ for (const colorScheme of ['light', 'dark']) {
     await shot('inuse');
   });
 }
+
+// The actions that use the saved Copy settings, and the note they wait on.
+const waiting = ['Start copying', 'Preview'];
+const copyWait = 'Save or cancel your changes to Copy settings first.';
+const lanWait = 'Save or cancel the address on the Connection tab first.';
+const marker = (page, name) => page.locator('#tab-' + name + '-unsaved');
+
+test('unsaved Copy settings stop Preview and Start until Save or Cancel, and mark the Copy tab', async ({ page, startApp }) => {
+  const app = await startApp(copying(false));
+  await openCopy(page, app.url);
+  await expect(title(page)).toHaveText(off);
+  await button(page, 'Change…').click();
+  const out = field(page, 'Leave out');
+  // A blank line is saved as nothing, so it isn't an unsaved change.
+  await out.fill('\n\n');
+  await expect(page.locator('#c-wait')).toBeHidden();
+  await expect(marker(page, 'copy')).toBeHidden();
+
+  await out.fill('MyWorks');
+  const wait = page.locator('#c-wait');
+  await expect(wait).toHaveText(copyWait);
+  for (const name of waiting) {
+    await expect(button(page, name)).toBeDisabled();
+    await expect(button(page, name)).toHaveAccessibleDescription(new RegExp(copyWait.replace('.', '\\.') + '$'));
+  }
+  await expect(marker(page, 'copy')).toBeVisible();
+  await expect(tab(page, 'Copy')).toHaveAccessibleDescription('Unsaved changes.');
+  await expect(marker(page, 'connection')).toBeHidden();
+
+  // The edits stay across a tab switch, and Browse and Free up space say
+  // they use the saved settings.
+  await tab(page, 'Browse').click();
+  await expect(page.locator('#b-unsaved')).toHaveText("Browse's statuses use the saved Copy settings, not your unsaved changes.");
+  await expect(page.locator('#b-wait')).toBeHidden();
+  await tab(page, 'Free up space').click();
+  await expect(page.locator('#x-unsaved')).toHaveText('Free up space uses the saved Copy settings, not your unsaved changes.');
+  await expect(button(page, 'Preview what to delete')).toBeEnabled();
+  await tab(page, 'Copy').click();
+  await expect(out).toHaveValue('MyWorks');
+  await expect(marker(page, 'copy')).toBeVisible();
+
+  // Back to the saved value is saved again.
+  await out.fill('');
+  await expect(wait).toBeHidden();
+  for (const name of waiting) await expect(button(page, name)).toBeEnabled();
+  await expect(marker(page, 'copy')).toBeHidden();
+  await expect(tab(page, 'Copy')).toHaveAccessibleDescription('');
+
+  // Cancel puts the saved settings back.
+  await out.fill('MyWorks');
+  await expect(button(page, 'Preview')).toBeDisabled();
+  await button(page, 'Cancel').click();
+  await expect(wait).toBeHidden();
+  await expect(button(page, 'Preview')).toBeEnabled();
+  await expect(marker(page, 'copy')).toBeHidden();
+  await tab(page, 'Browse').click();
+  await expect(page.locator('#b-unsaved')).toBeHidden();
+  await tab(page, 'Copy').click();
+
+  // Save does too, and Preview then uses what was saved.
+  await button(page, 'Change…').click();
+  await out.fill('MyWorks');
+  await button(page, 'Save').click();
+  await expect(page.locator('#f-saved')).toHaveText('Settings saved.');
+  await expect(wait).toBeHidden();
+  await expect(marker(page, 'copy')).toBeHidden();
+  await button(page, 'Preview').click();
+  await expect(page.locator('#c-ptitle')).toHaveText(/^Would copy \d+ files? /, { timeout: 30000 });
+  await expect(page.locator('#c-pgroups tr', { hasText: 'MyWorks' })).toHaveCount(0);
+});
+
+test('an unsaved address stops Copy, Browse and Free up space until Save or Cancel, and marks Connection', async ({ page, startApp }) => {
+  const app = await startApp(copying(false));
+  await openCopy(page, app.url);
+  await expect(title(page)).toHaveText(off);
+  await tab(page, 'Connection').click();
+  const address = page.locator('#lan-address');
+  const cancel = page.locator('#lan-cancel');
+  await expect(cancel).toBeHidden();
+  // The saved address in another spelling is the saved address.
+  await address.fill(' ' + share + ' ');
+  await expect(cancel).toBeHidden();
+  await expect(marker(page, 'connection')).toBeHidden();
+
+  await address.fill(refused);
+  await expect(cancel).toBeVisible();
+  await expect(marker(page, 'connection')).toBeVisible();
+  await expect(tab(page, 'Connection')).toHaveAccessibleDescription('Unsaved changes.');
+  await page.getByRole('button', { name: 'Test', exact: true }).click();
+  await expect(page.locator('#lan-result')).toHaveText(/refused port 1/);
+  await expect(cancel).toBeVisible();
+
+  await tab(page, 'Copy').click();
+  await expect(page.locator('#c-wait')).toHaveText(lanWait);
+  for (const name of waiting) {
+    await expect(button(page, name)).toBeDisabled();
+    await expect(button(page, name)).toHaveAccessibleDescription(new RegExp(lanWait.replace('.', '\\.') + '$'));
+  }
+  await tab(page, 'Browse').click();
+  await expect(page.locator('#b-wait')).toHaveText(lanWait);
+  await expect(page.locator('#b-frame')).toHaveAttribute('inert', '');
+  await tab(page, 'Free up space').click();
+  const find = button(page, 'Preview what to delete');
+  await expect(find).toBeDisabled();
+  await expect(find).toHaveAccessibleDescription('Nothing is deleted until you confirm. ' + lanWait);
+  await expect(page.locator('#x-wait')).toBeVisible();
+
+  // Cancel puts the saved address back and clears what Test said of the
+  // other one.
+  await tab(page, 'Connection').click();
+  await cancel.click();
+  await expect(address).toHaveValue(share);
+  await expect(address).toBeFocused();
+  await expect(page.locator('#lan-result')).toHaveText('');
+  await expect(page.locator('#lan-address-error')).toBeHidden();
+  await expect(cancel).toBeHidden();
+  await expect(marker(page, 'connection')).toBeHidden();
+  await tab(page, 'Free up space').click();
+  await expect(find).toBeEnabled();
+  await expect(page.locator('#x-wait')).toBeHidden();
+  await tab(page, 'Browse').click();
+  await expect(page.locator('#b-wait')).toBeHidden();
+  await expect(page.locator('#b-frame')).not.toHaveAttribute('inert', '');
+  await tab(page, 'Copy').click();
+  for (const name of waiting) await expect(button(page, name)).toBeEnabled();
+});

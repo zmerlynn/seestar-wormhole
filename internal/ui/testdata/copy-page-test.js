@@ -860,3 +860,75 @@ async function checkCopySettingsButton(st) {
   copyAssert(document.activeElement === $('tab-copy'), 'focus did not go to the tab: ' + document.activeElement?.id);
   $('telescope-to').hidden = $('s-change').disabled = false;
 }
+
+// Copy settings and the address on this network are unsaved only while
+// they differ from the saved ones as Save sends them; meanwhile the
+// actions that use the saved ones are off, with a note, and the form's tab
+// is marked.
+async function checkUnsaved(st) {
+  copyFixture(st, st.unlocked);
+  copyRender(st.after);
+  selectTab('copy');
+  const saved = copySaved, waits = () => ['c-start', 'c-check', 'c-pbtn'].every(id => $(id).disabled && $(id).getAttribute('aria-describedby').split(' ').includes('c-wait'));
+  openCopyForm($('s-change'));
+  copyAssert(!copyDirty() && !$('c-start').disabled && $('c-wait').hidden && $('tab-copy-unsaved').hidden && $('c-pbtn').getAttribute('aria-describedby') === 'c-pnote', 'an unedited form is unsaved');
+  const edit = (id, value) => {
+    const was = $(id).value;
+    $(id).value = value;
+    unsavedGuard();
+    const dirty = copyDirty();
+    $(id).value = was;
+    unsavedGuard();
+    return dirty;
+  };
+  // What Save sends as saved isn't unsaved: blank lines, a CR, spaces
+  // around a field, a number's spelling.
+  for (const [id, value] of [['f-ex', 'Video\n\n  \n'], ['f-ex', '\nVideo\r'], ['f-int', ' 05 '], ['f-files', '+4'], ['f-folder', ' ' + saved.folder + ' '], ['f-hist', '  ']]) {
+    copyAssert(!edit(id, value), id + ' ' + JSON.stringify(value) + ' is unsaved');
+  }
+  // Spaces inside a pattern count, as does any other change.
+  for (const [id, value] of [['f-ex', ' Video'], ['f-ex', 'Video\nM 33'], ['f-in', '/My Work/M 33 sub'], ['f-int', '6'], ['f-int', '5.0'], ['f-files', '3'], ['f-folder', saved.folder + '2'], ['f-hist', '/elsewhere']]) {
+    copyAssert(edit(id, value), id + ' ' + JSON.stringify(value) + ' is saved');
+  }
+  $('f-in').value = '/My Work/M 33 sub';
+  unsavedGuard();
+  copyAssert(waits() && $('c-wait').textContent === 'Save or cancel your changes to Copy settings first.' && !$('c-wait').hidden, 'unsaved Copy settings left the actions on');
+  copyAssert(!$('tab-copy-unsaved').hidden && $('tab-copy').getAttribute('aria-describedby') === 'unsaved-note' && $('unsaved-note').textContent === 'Unsaved changes.', 'the Copy tab is not marked');
+  copyAssert(!$('x-unsaved').hidden && !$('b-unsaved').hidden && !$('x-find').disabled && $('x-wait').hidden && $('b-frame').getAttribute('inert') === null, 'Browse and Free up space do not say they use the saved settings');
+  copyAssert(JSON.stringify(unsavedLines()) === '["Copy settings have unsaved changes."]', 'Quit names ' + JSON.stringify(unsavedLines()));
+  // A checkbox counts too; Cancel puts the saved ones back.
+  $('f-in').value = '';
+  $('f-skip').checked = !saved.skip_built_in;
+  unsavedGuard();
+  copyAssert(waits(), 'a checkbox left the actions on');
+  closeCopyForm();
+  copyAssert(!copyDirty() && !$('c-start').disabled && $('c-wait').hidden && $('tab-copy-unsaved').hidden && $('tab-copy').getAttribute('aria-describedby') === null && $('x-unsaved').hidden, 'Cancel left the form unsaved');
+
+  // The address: without a port it is on 445, and as tested it is what
+  // its Test reached.
+  routeChoice = 'lan';
+  controls();
+  const address = state.settings.lan_address;
+  copyAssert(address === '192.0.2.20:445' && !lanDirty() && $('lan-cancel').hidden, 'the saved address is unsaved: ' + address);
+  for (const typed of ['192.0.2.20', ' 192.0.2.20:445 ', '192.0.2.20:0445']) {
+    $('lan-address').value = typed;
+    copyAssert(!lanDirty(), JSON.stringify(typed) + ' is unsaved');
+  }
+  $('lan-address').value = '192.0.2.20';
+  lanReach = {typed: '192.0.2.20', address: '192.0.2.20:4445', ok: true};
+  copyAssert(lanDirty(), 'a Test reaching another port is saved');
+  lanReach = {typed: '192.0.2.20', address, ok: true};
+  copyAssert(!lanDirty(), 'a Test reaching the saved address is unsaved');
+  lanReach = null;
+  $('lan-address').value = '192.0.2.21';
+  $('lan-address').dispatchEvent({type: 'input'});
+  lanResult('Picked Seestar at 192.0.2.21. Test or Save to use it.');
+  copyAssert(lanDirty() && waits() && $('c-wait').textContent === 'Save or cancel the address on the Connection tab first.', 'an unsaved address left Copy on');
+  copyAssert($('x-find').disabled && $('x-find').getAttribute('aria-describedby') === 'x-find-note x-wait' && !$('x-wait').hidden && !$('b-wait').hidden && $('b-frame').getAttribute('inert') === '', 'an unsaved address left Browse or Free up space on');
+  copyAssert(!$('lan-cancel').hidden && !$('tab-connection-unsaved').hidden && $('tab-connection').getAttribute('aria-describedby') === 'unsaved-note', 'the Connection tab is not marked');
+  copyAssert(JSON.stringify(unsavedLines()) === '["The telescope address has unsaved changes."]', 'Quit names ' + JSON.stringify(unsavedLines()));
+  // Cancel puts the saved address back and drops the result it made stale.
+  $('lan-cancel').dispatchEvent({type: 'click'});
+  copyAssert($('lan-address').value === address && !lanDirty() && $('lan-result').textContent === '' && $('lan-cancel').hidden && document.activeElement === $('lan-address'), 'Cancel kept the address');
+  copyAssert(!$('c-start').disabled && !$('x-find').disabled && $('b-frame').getAttribute('inert') === null && $('tab-connection-unsaved').hidden && $('tab-connection').getAttribute('aria-describedby') === null, 'Cancel left the actions off');
+}

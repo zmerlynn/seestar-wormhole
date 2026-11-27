@@ -7,12 +7,13 @@
 <p id="connection-line"><span id="connection-dot" data-tone="off" aria-hidden="true"></span><span id="connection-text">Loading…</span><span id="telescope-to" hidden><span aria-hidden="true">→ </span><button id="telescope-folder" class="linkbtn" type="button"></button></span><button id="copy-chip" class="chip" type="button" hidden></button><button id="preview-chip" class="chip on" type="button" hidden></button><button id="free-chip" class="chip on" type="button" hidden></button><span id="chip-live" class="hide" role="status"></span></p>
 </header>
 <div id="tabs" role="tablist" aria-label="seestar-wormhole">
-<button id="tab-connection" type="button" role="tab" aria-controls="panel-connection" aria-selected="true" tabindex="0">Connection</button>
-<button id="tab-copy" type="button" role="tab" aria-controls="panel-copy" aria-selected="false" aria-describedby="tabs-note" tabindex="-1" disabled>Copy</button>
+<button id="tab-connection" type="button" role="tab" aria-controls="panel-connection" aria-selected="true" tabindex="0">Connection<span class="unsaved-dot" id="tab-connection-unsaved" aria-hidden="true" hidden></span></button>
+<button id="tab-copy" type="button" role="tab" aria-controls="panel-copy" aria-selected="false" aria-describedby="tabs-note" tabindex="-1" disabled>Copy<span class="unsaved-dot" id="tab-copy-unsaved" aria-hidden="true" hidden></span></button>
 <button id="tab-browse" type="button" role="tab" aria-controls="panel-browse" aria-selected="false" aria-describedby="tabs-note" tabindex="-1" disabled>Browse</button>
 <button id="tab-free" type="button" role="tab" aria-controls="panel-free" aria-selected="false" aria-describedby="tabs-note" tabindex="-1" disabled>Free up space</button>
 <button id="tab-activity" type="button" role="tab" aria-controls="panel-activity" aria-selected="false" tabindex="-1">Activity</button>
 </div>
+<p id="unsaved-note" hidden>Unsaved changes.</p>
 <p id="tabs-note" class="help">Copy, Browse and Free up space open once you connect remotely through Telescope Network, or Save an address on this network.</p>
 <p id="copy-refused" class="notice err" hidden><strong>Copy, Browse and Free up space are off: the saved Copy settings couldn't be loaded safely.</strong> Fix or remove this file, then reopen seestar-wormhole. The app doesn't change it. <code id="copy-refused-path"></code></p>
 <p id="copy-reach" class="notice" hidden><span id="copy-reach-text"></span> <button id="copy-reach-go" class="linkbtn" type="button"></button></p>
@@ -86,7 +87,7 @@
 <div class="actions"><button id="lan-scan" type="button">Scan</button></div>
 <label for="lan-address">Telescope address</label><input id="lan-address" type="text" spellcheck="false" autocomplete="off" maxlength="4096" aria-describedby="lan-address-help lan-address-error">
 <p id="lan-address-help" class="help">Pick a telescope above, or type its address on this network, with an optional port. Port 445 is the default. Copy, Browse and Free up space read the telescope's files at this address.</p><p id="lan-address-error" class="error" role="alert" hidden></p>
-<div class="actions"><button id="lan-test" type="button">Test</button><button id="lan-save" type="submit">Save</button></div>
+<div class="actions"><button id="lan-test" type="button">Test</button><button id="lan-save" type="submit">Save</button><button id="lan-cancel" type="button" hidden>Cancel</button></div>
 <p id="lan-result" role="status" aria-live="polite"></p>
 </fieldset>
 </form>
@@ -129,6 +130,7 @@
 <button type="button" id="c-stop" hidden>Stop copying</button>
 </div>
 <p class="help" id="c-pnote" hidden>Nothing is copied until you start.</p>
+<p class="help" id="c-wait" hidden></p>
 <div id="c-preview" hidden>
 <p class="big" id="c-ptitle" tabindex="-1"></p>
 <p class="muted" id="c-ptocopy"></p>
@@ -189,12 +191,15 @@
 </details>
 </section>
 <section id="panel-browse" role="tabpanel" aria-labelledby="tab-browse" hidden>
+<p class="notice" id="b-wait" hidden>Save or cancel the address on the Connection tab first.</p>
+<p class="notice" id="b-unsaved" hidden>Browse's statuses use the saved Copy settings, not your unsaved changes.</p>
 <iframe id="b-frame" aria-label="The telescope's files" hidden></iframe>
 </section>
 <section id="panel-free" role="tabpanel" aria-labelledby="tab-free" hidden>
 <p class="hide" role="status" id="x-live"></p>
 <p id="x-setup" class="notice" hidden>Choose the folder for your images on the Copy tab before freeing up space. <button class="linkbtn" type="button" id="x-setup-go">Go to Copy</button></p>
 <div id="x-main">
+<p class="notice" id="x-unsaved" hidden>Free up space uses the saved Copy settings, not your unsaved changes.</p>
 <p id="x-changed" class="notice" hidden>Settings or copy history changed. Preview again before deleting.</p>
 <div id="x-box">
 <p class="big" id="x-title" tabindex="-1"></p>
@@ -236,6 +241,7 @@
 <div class="actions">
 <button class="primary" type="button" id="x-find" aria-describedby="x-find-note">Preview what to delete</button>
 <span class="muted" id="x-find-note">Nothing is deleted until you confirm.</span>
+<span class="muted" id="x-wait" hidden>Save or cancel the address on the Connection tab first.</span>
 <button type="button" id="x-cancel">Cancel</button>
 <button class="danger" type="button" id="x-go"></button>
 <button class="linkbtn" type="button" id="x-change">Change options</button>

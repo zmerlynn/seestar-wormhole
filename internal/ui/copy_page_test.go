@@ -121,3 +121,10 @@ func TestTelescopeReturnPage(t *testing.T) {
 func TestCopySettingsButtonPage(t *testing.T) {
 	runPageRegression(t, "copy-page-test.js", "checkCopySettingsButton("+copyPageStatuses(t)+")")
 }
+
+// Unsaved Copy settings or an unsaved address turn off the actions that
+// would use the saved ones, with a note, and mark their tab, until they
+// match again or Cancel puts them back.
+func TestUnsavedPage(t *testing.T) {
+	runPageRegression(t, "copy-page-test.js", "checkUnsaved("+copyPageStatuses(t)+")")
+}
