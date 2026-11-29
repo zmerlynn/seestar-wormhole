@@ -1105,6 +1105,37 @@ async function checkUnsavedHolds(st) {
   unsavedGuard();
   copyAssert($('s-adopt').disabled && !$('s-wait').hidden && $('s-wait').textContent === 'Save or cancel your changes to Copy settings first.' && $('s-adopt').getAttribute('aria-describedby') === 's-wait', 'taking the folder does not say it waits');
 
+  // Taking the folder, under way, locks the form and holds its Save, as a
+  // status read comes; untouched, the form closes once it is taken, but
+  // an edit made meanwhile stays, unsaved, in the open form, as it does
+  // when taking it is refused.
+  for (const outcome of ['untouched', 'taken', 'refused']) {
+    fresh();
+    copyRender({...st.after, telescope: {...st.after.telescope, offer: {name: 'synthetic', folder: copySaved.folder, token: 'offer'}}});
+    let finish, fail;
+    api = record((action, body, base) => action === 'adopt' ? new Promise((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    }) : base === '/copy/api/' ? st.after : st.unlocked);
+    unsavedGuard();
+    copyAssert(!$('s-adopt').disabled, outcome + ': the folder cannot be taken');
+    const adopting = copyAdopt();
+    openCopyForm($('s-change'));
+    copyAssert($('f-set').disabled, outcome + ': the form opened to edits while taking the folder');
+    copyRender(st.after);
+    lostLine();
+    copyAssert($('f-set').disabled, outcome + ': a status read unlocked the form while taking the folder');
+    if (outcome !== 'untouched') $('f-in').value = 'during adoption';
+    unsavedGuard();
+    await copySave();
+    copyAssert(!asked().includes('settings'), outcome + ': Save asked while taking the folder');
+    if (outcome === 'refused') fail({error: 'Refused.'});
+    else finish(st.saved);
+    await adopting;
+    if (outcome === 'untouched') copyAssert(!copyFormOpen && !copyDirty(), 'taking the folder left the untouched form open');
+    else copyAssert(copyFormOpen && copyDirty() && $('f-in').value === 'during adoption' && !$('f-set').disabled && !$('tab-copy-unsaved').hidden, outcome + ': taking the folder lost the edit made meanwhile');
+  }
+
   // A held action with focus passes it to its note; one without keeps
   // focus where it is.
   fresh();

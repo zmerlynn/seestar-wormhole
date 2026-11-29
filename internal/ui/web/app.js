@@ -1120,6 +1120,12 @@ function renderSetup() {
   $('s-locked').hidden = !copyLocked();
   renderHistory();
 }
+// formLocked is whether the Copy settings form can't be edited: while
+// copying is on or waits to start, while the tabs may be out of date, and
+// while taking the address's folder is under way.
+function formLocked() {
+  return copyOn || stale() || copyAdopting;
+}
 // copyLocked is whether the notice says to stop copying first.
 function copyLocked() {
   return copyOn && (copyFormOpen || copyLockAsked);
@@ -1156,7 +1162,7 @@ function closeCopyForm() {
 // saves' answers can't arrive out of order.
 async function copySave() {
   const button = $('f-save');
-  if (button.disabled || stale()) return;
+  if (button.disabled || stale() || copyAdopting) return;
   button.disabled = true;
   // Until its answer is in, the actions wait and Cancel is off: the Save
   // may still change what they would use.
@@ -1207,27 +1213,38 @@ async function copySave() {
   }
 }
 // copyAdopt gives this telescope the folder saved for its address, as the
-// offer above the form says.
+// offer above the form says. Until its answer is in, the form can't be
+// edited nor saved, as it may still change the saved settings; it closes,
+// showing them, only if nothing in it changed meanwhile, and a refused
+// or failed one leaves it as it was.
 async function copyAdopt() {
   const button = $('s-adopt');
   if (button.disabled || stale() || copyHeld() || copyAdopting) return;
   button.disabled = copyAdopting = true;
+  $('f-set').disabled = true;
+  // The form as it is, whichever telescope's token it carries.
+  const draft = () => JSON.stringify({...copyInput(), token: ''}), sent = draft();
   result('s-offer-result', '');
   try {
     // The offer shown: an acceptance of an offer gone or changed is refused.
     const data = await api('adopt', {token: copyStatus?.telescope?.offer?.token || ''}, '/copy/api/');
     copySaved = copyBase = data.settings;
-    $('f-folder').value = data.settings.folder;
+    const later = draft() !== sent;
+    if (!later) {
+      $('f-folder').value = data.settings.folder;
+      copyFormOpen = false;
+    }
     showErrors({});
-    copyFormOpen = false;
     await copyRefresh();
     result('f-saved', 'Settings saved.', 'ok');
-    focusOpener();
+    if (!later) focusOpener();
   } catch (e) {
     result('s-offer-result', e?.error || "Couldn't save settings. Try again.", 'err');
     $('s-offer-result').focus();
   } finally {
     button.disabled = copyAdopting = false;
+    $('f-set').disabled = formLocked();
+    unsavedGuard();
   }
 }
 // copyChoose shows the window's folder picker for a folder field, the
@@ -1366,7 +1383,7 @@ function renderCopy(v) {
   // Settings can't change, nor the history clear, while copying is on
   // or waits to start as the app opens.
   copyOn = v.on || !!v.waiting;
-  $('f-set').disabled = copyOn || stale();
+  $('f-set').disabled = formLocked();
   if (!copyOn && copyLockAsked) {
     copyLockAsked = false;
     copyFormOpen = true;
@@ -1744,7 +1761,7 @@ function lostLine() {
     else $(id).removeAttribute('data-stale');
   }
   for (const id of staleActions) $(id).disabled = old;
-  $('f-set').disabled = copyOn || old;
+  $('f-set').disabled = formLocked();
   freeCount();
   clearable();
   unsavedGuard();
