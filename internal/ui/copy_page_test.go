@@ -135,3 +135,9 @@ func TestUnsavedPage(t *testing.T) {
 func TestUnsavedHoldsPage(t *testing.T) {
 	runPageRegression(t, "copy-page-test.js", "checkUnsavedHolds("+copyPageStatuses(t)+")")
 }
+
+// A Copy status read begun before a Save or adoption, answered after
+// it, doesn't put back the settings from before it.
+func TestCopyStatusOrderPage(t *testing.T) {
+	runPageRegression(t, "copy-page-test.js", "checkCopyStatusOrder("+copyPageStatuses(t)+")")
+}

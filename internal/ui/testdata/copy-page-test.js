@@ -1161,3 +1161,49 @@ async function checkUnsavedHolds(st) {
   copyRender({...st.after, telescope: {...st.after.telescope, id: 'third'}});
   copyAssert(copyFormOpen && $('f-in').value === 'kept' && copyDirty(), 'a set up telescope closed a form with edits');
 }
+
+// A status read that answers after a Save or adoption is dropped, so an
+// edit back to the settings before it stays unsaved, and holds Preview.
+async function checkCopyStatusOrder(st) {
+  const newer = {...st.after, settings: {...st.after.settings, includes: ['newly-saved']}};
+  for (const how of ['save', 'adopt']) {
+    copyFixture(st, st.unlocked);
+    copyFilled = false;
+    copyFormOpen = false;
+    copyRender(how === 'save' ? st.after : {...st.after, telescope: {...st.after.telescope, offer: {name: 'synthetic', folder: newer.settings.folder, token: 'offer'}}});
+    selectTab('copy');
+    if (how === 'save') openCopyForm($('s-change'));
+    unsavedGuard();
+    copyAssert(!$(how === 'save' ? 'f-save' : 's-adopt').disabled, how + ' is off');
+    let finishOld, finishSaved, reads = 0;
+    api = action => {
+      if (action === 'settings' || action === 'adopt') return new Promise(resolve => finishSaved = resolve);
+      if (action === 'status') return ++reads === 1 ? new Promise(resolve => finishOld = resolve) : Promise.resolve(newer);
+      throw new Error(action);
+    };
+    // A status read begun before the Save or adoption answers after it.
+    const reading = copyRefresh();
+    let saving;
+    if (how === 'save') {
+      $('f-in').value = 'newly-saved';
+      unsavedGuard();
+      saving = copySave();
+    } else saving = copyAdopt();
+    finishSaved({settings: newer.settings});
+    await saving;
+    // An edit back to the old settings is unsaved against the new ones.
+    openCopyForm($('s-change'));
+    $('f-in').value = st.after.settings.includes.join('\n');
+    unsavedGuard();
+    finishOld(st.after);
+    await reading;
+    copyAssert(JSON.stringify(copyBase.includes) === '["newly-saved"]' && copyDirty() && !$('tab-copy-unsaved').hidden, how + ': the older status replaced the saved settings: ' + JSON.stringify(copyBase.includes));
+    const calls = [];
+    api = (action, body) => {
+      calls.push([action, body]);
+      return Promise.resolve(st.after.copy);
+    };
+    await press({currentTarget: $('c-pbtn')}, 'preview');
+    copyAssert($('c-pbtn').disabled && !calls.length, how + ': Preview asked with the settings unsaved: ' + JSON.stringify(calls));
+  }
+}

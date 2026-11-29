@@ -881,9 +881,10 @@ const reachCopy = {
 // copyBase is what the form is unsaved against: the saved settings, or,
 // until a Save, the ones the server set the form up with. copySaving is
 // that a Save is under way, and copyAdopting that taking the address's
-// folder is.
+// folder is. copySaves counts the Saves and adoptions that succeeded: a
+// status read begun before one may show the settings from before it.
 let copyStatus = null, copySaved = null, copyHistory = '', copyFormOpen = false, copyFilled = false;
-let copyBase = null, copySaving = false, copyAdopting = false;
+let copyBase = null, copySaving = false, copyAdopting = false, copySaves = 0;
 // copyOpener is the control that opened the form, which takes focus back
 // when it closes; copyLockAsked, that the status line's folder asked for
 // the form while copying, which opens it once copying stops.
@@ -1188,6 +1189,7 @@ async function copySave() {
       return;
     }
     showErrors({});
+    copySaves++;
     copySaved = copyBase = data.settings;
     // Edits made while it was saving stay in the open form, unsaved.
     const later = JSON.stringify(copyInput()) !== JSON.stringify(sent);
@@ -1228,6 +1230,7 @@ async function copyAdopt() {
   try {
     // The offer shown: an acceptance of an offer gone or changed is refused.
     const data = await api('adopt', {token: copyStatus?.telescope?.offer?.token || ''}, '/copy/api/');
+    copySaves++;
     copySaved = copyBase = data.settings;
     const later = draft() !== sent;
     if (!later) {
@@ -1870,11 +1873,14 @@ function lanCancel() {
 }
 // copyRefresh reads copy's status; a failure leaves the last one shown,
 // since the wormhole's own poll reports a lost server. The header takes
-// it only if the app's status hasn't changed while it was read.
+// it only if the app's status hasn't changed while it was read. A read
+// begun before a Save or adoption that succeeded is dropped; the read
+// after it shows the new settings.
 async function copyRefresh() {
-  const seen = association;
+  const seen = association, saves = copySaves;
   try {
     const c = await api('status', undefined, '/copy/api/');
+    if (saves !== copySaves) return;
     copyLost = copyOld = false;
     copyRender(c, seen);
   } catch (_) {
