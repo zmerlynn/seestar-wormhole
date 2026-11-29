@@ -207,7 +207,17 @@ function render(data) {
 
 // load shows folder p. focus, for a navigation the user asked for, moves
 // focus to the folder's own breadcrumb, since the link they used is gone.
+// In the app, the tab that holds Browse pauses it while the address on
+// this network has unsaved edits: a load, from history too, waits, the
+// folder shown stays, and the last one asked for loads once it resumes.
+const frame = window.frameElement;
+let held = false;
 async function load(p, focus) {
+  if (frame?.hasAttribute('data-paused')) {
+    held = true;
+    return;
+  }
+  held = false;
   const mine = ++generation;
   if (loading) loading.abort();
   loading = new AbortController();
@@ -252,4 +262,5 @@ viewer.addEventListener('close', () => {
   viewedText.textContent = '';
 });
 window.addEventListener('popstate', () => load(current(), true));
+if (frame) new MutationObserver(() => held && load(current())).observe(frame, { attributes: true, attributeFilter: ['data-paused'] });
 load(current());

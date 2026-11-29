@@ -706,6 +706,79 @@ test('an unsaved address stops Copy, Browse and Free up space until Save or Canc
   for (const name of waiting) await expect(button(page, name)).toBeEnabled();
 });
 
+test('an unsaved address pauses Browse, its history and a reload included, keeping its view', async ({ page, startApp }) => {
+  let lists = 0;
+  await page.route('**/browse/api/list?**', route => {
+    lists++;
+    return route.continue();
+  });
+  const app = await startApp(copying(false));
+  await openCopy(page, app.url);
+  await tab(page, 'Browse').click();
+  const frame = page.frameLocator('#b-frame');
+  await frame.getByRole('link', { name: 'MyWorks/' }).click();
+  await expect(frame.locator('#crumbs')).toContainText('MyWorks');
+  await tab(page, 'Connection').click();
+  await page.locator('#lan-address').fill(refused);
+  await tab(page, 'Browse').click();
+  await expect(page.locator('#b-frame')).toHaveAttribute('data-paused', '');
+  // Back, or a reload of the frame, lists nothing while the address is
+  // unsaved; the folder shown stays.
+  const before = lists;
+  await page.evaluate(() => document.getElementById('b-frame').contentWindow.history.back());
+  await page.waitForTimeout(1500);
+  expect(lists).toBe(before);
+  await expect(frame.locator('#crumbs')).toContainText('MyWorks');
+  await page.evaluate(() => document.getElementById('b-frame').contentWindow.location.reload());
+  await page.waitForTimeout(1500);
+  expect(lists).toBe(before);
+  // Cancel resumes it, at the folder last asked for.
+  await tab(page, 'Connection').click();
+  await page.locator('#lan-cancel').click();
+  await expect.poll(() => lists).toBeGreaterThan(before);
+  await tab(page, 'Browse').click();
+  await expect(frame.getByRole('link', { name: 'MyWorks/' })).toBeVisible();
+});
+
+test('a Save under way holds Preview and Cancel until its answer is in', async ({ page, startApp }) => {
+  const app = await startApp(copying(false));
+  await openCopy(page, app.url);
+  await button(page, 'Change…').click();
+  await field(page, 'Leave out').fill('MyWorks');
+  let release, received;
+  const gate = new Promise(resolve => release = resolve), entered = new Promise(resolve => received = resolve);
+  await page.route('**/copy/api/settings', async route => {
+    received();
+    await gate;
+    await route.continue();
+  });
+  await page.locator('#f-save').click();
+  await entered;
+  try {
+    await expect(page.locator('#f-cancel')).toBeDisabled();
+    await expect(button(page, 'Preview')).toBeDisabled();
+    await expect(page.locator('#c-wait')).toHaveText(copyWait);
+  } finally {
+    release();
+  }
+  await expect(page.locator('#f-saved')).toHaveText('Settings saved.');
+  await expect(button(page, 'Preview')).toBeEnabled();
+  await expect(page.locator('#c-wait')).toBeHidden();
+});
+
+test('a focused action turned off by unsaved changes passes focus to its note', async ({ page, startApp }) => {
+  const app = await startApp(copying(false));
+  await openCopy(page, app.url);
+  // The address changes on another tab's form while Preview has focus.
+  await button(page, 'Preview').focus();
+  await page.locator('#lan-address').evaluate((input, address) => {
+    input.value = address;
+    input.dispatchEvent(new Event('input'));
+  }, refused);
+  await expect(page.locator('#c-wait')).toBeFocused();
+  await expect(page.locator('#c-wait')).toHaveText(lanWait);
+});
+
 test('Quit asks first while a form has unsaved changes', async ({ page, startApp }) => {
   const app = await startApp(copying(false));
   await openCopy(page, app.url);
