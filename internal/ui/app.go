@@ -525,6 +525,14 @@ func (a *app) judged(id int64, wait time.Duration) bool {
 	}
 }
 
+// judgeWait is bound for a fresh ask to quit, and none for one already asked.
+func judgeWait(fresh bool, bound time.Duration) time.Duration {
+	if fresh {
+		return bound
+	}
+	return 0
+}
+
 // report takes what the shell said of the pending ask to quit as it asked
 // for the tabs; what it says of any other, as an old request arriving
 // late, or nothing, as a page reloaded since, changes nothing. Canceled,

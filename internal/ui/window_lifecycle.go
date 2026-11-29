@@ -25,13 +25,13 @@ type windowCallbacks struct {
 // whether the shell asked for its tabs since a time, waiting briefly for
 // it to; the ask to quit for a close, pending or fresh, or none when the
 // shell isn't there to ask; waiting while the shell answers it, whether
-// the window quits; and, waiting briefly, whether the shell said there
-// is nothing to ask.
+// the window quits; and, waiting briefly for a fresh ask, whether the
+// shell said there is nothing to ask.
 type windowShell struct {
 	live   func(time.Time) bool
 	ask    func() (id int64, fresh bool)
 	settle func(ctx context.Context, id int64) bool
-	judged func(id int64) bool
+	judged func(id int64, fresh bool) bool
 }
 
 type windowShellKey struct{}
@@ -60,10 +60,10 @@ func runWindow(ctx context.Context, url string, quit func(), activate <-chan str
 	// A shell that doesn't answer soon, or stops showing it, as one that
 	// crashed, reloaded or was navigated away, doesn't hold quitting up.
 	// A close while one is asked is the same ask. It is the ask's number,
-	// 0 when the shell isn't asked.
-	ask := func() int64 {
+	// 0 when the shell isn't asked, and whether it was asked just now.
+	ask := func() (int64, bool) {
 		if ctx.Err() != nil || shell == nil || shell.ask == nil || shell.settle == nil || actions.exec == nil {
-			return 0
+			return 0, false
 		}
 		id, fresh := shell.ask()
 		if id != 0 && fresh {
@@ -74,15 +74,19 @@ func runWindow(ctx context.Context, url string, quit func(), activate <-chan str
 				}
 			}()
 		}
-		return id
+		return id, fresh
 	}
 	callbacks := windowCallbacks{
 		// A quit refused here is refused to whoever asked it, as an Apple
 		// event, or logging out, which then stops, so it waits briefly for
 		// the shell to say there is nothing to ask: then it quits at once.
 		// Otherwise it is refused, and the ask goes on as a close's does.
+		// Only a fresh ask is waited on: the wait may hold up the shell's
+		// answer, as on Windows, so quits queued behind it each waiting
+		// could outlast the time it has to answer. One already asked is
+		// refused at once, unless the shell already said it was clean.
 		shouldQuit: func() bool {
-			if id := ask(); id != 0 && (shell.judged == nil || !shell.judged(id)) {
+			if id, fresh := ask(); id != 0 && (shell.judged == nil || !shell.judged(id, fresh)) {
 				return false
 			}
 			quit()
@@ -98,7 +102,7 @@ func runWindow(ctx context.Context, url string, quit func(), activate <-chan str
 		closing: func(cancel func()) {
 			if ctx.Err() == nil {
 				cancel()
-				if ask() == 0 {
+				if id, _ := ask(); id == 0 {
 					quit()
 				}
 			}

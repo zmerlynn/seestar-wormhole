@@ -247,7 +247,7 @@ func runNative(t *testing.T, polled time.Time, check func(n *nativeRun)) {
 			n.a.seen.Store(polled.UnixNano())
 			shell := &windowShell{ask: func() (int64, bool) { return n.a.askClose(3 * time.Second) },
 				settle: func(ctx context.Context, id int64) bool { return n.a.settleClose(ctx, id, nativeAnswer, nativeQuiet) },
-				judged: func(id int64) bool { return n.a.judged(id, nativeJudge) }}
+				judged: func(id int64, fresh bool) bool { return n.a.judged(id, judgeWait(fresh, nativeJudge)) }}
 			runWindow(context.WithValue(ctx, windowShellKey{}, shell), "synthetic", func() { n.requested <- struct{}{} }, nil, func(c windowCallbacks) windowActions {
 				n.c = c
 				return windowActions{quit: func() {}, exec: func(js string) {
@@ -346,6 +346,54 @@ func TestNativeQuitWaitsOnJudgment(t *testing.T) {
 		n.say("canceled", id)
 		if n.quits(2 * nativeQuiet) {
 			n.t.Fatal("quit after the confirmation was canceled")
+		}
+	})
+}
+
+// Quits queued on the window's thread, as Windows runs them, each before
+// the shell's answer can arrive, as on Windows it can't while that thread
+// waits: only the fresh ask is waited on, and the rest are refused at
+// once, so the shell still has time to answer. At the app's own bounds.
+func TestNativeQueuedQuitsLeaveTheShellTimeToAnswer(t *testing.T) {
+	ctx, release := context.WithCancel(t.Context())
+	defer release()
+	n := &nativeRun{t: t, a: &app{host: "127.0.0.1:1", token: "synthetic-token", quit: make(chan struct{})}, asked: make(chan int64, 4), requested: make(chan struct{}, 4), trigger: "quit"}
+	n.a.seen.Store(time.Now().UnixNano())
+	runWindow(context.WithValue(ctx, windowShellKey{}, n.a.windowShell()), "synthetic", func() { n.requested <- struct{}{} }, nil, func(c windowCallbacks) windowActions {
+		return windowActions{quit: func() {}, exec: func(string) { n.asked <- 1 }, run: func() error {
+			start := time.Now()
+			for range 3 {
+				if c.shouldQuit() {
+					t.Error("a quit the shell didn't judge was accepted")
+				}
+			}
+			if waited := time.Since(start); waited >= 1500*time.Millisecond {
+				t.Errorf("queued quits waited %v", waited)
+			}
+			n.say("shown", <-n.asked)
+			if n.quits(time.Second) {
+				t.Error("quit with its confirmation showing")
+			}
+			return nil
+		}}
+	})
+}
+
+// A quit while the ask is pending is accepted at once once the shell has
+// said there is nothing to ask.
+func TestNativePendingCleanQuitIsAccepted(t *testing.T) {
+	runNative(t, time.Now(), func(n *nativeRun) {
+		if n.trigger != "close" {
+			return
+		}
+		id := n.close()
+		n.say("clean", id)
+		start := time.Now()
+		if !n.c.shouldQuit() {
+			n.t.Fatal("a quit after the shell said it was clean was refused")
+		}
+		if waited := time.Since(start); waited >= nativeJudge/2 {
+			n.t.Fatalf("a quit after a clean verdict waited %v", waited)
 		}
 	})
 }
