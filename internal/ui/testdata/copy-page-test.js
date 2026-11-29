@@ -1329,6 +1329,8 @@ async function checkLostSaveAnswer(st) {
     await saving;
     const unsure = () => !$('tab-copy-unsaved').hidden && JSON.stringify(unsavedLines()) === '["Copy settings have unsaved changes."]' && !$('c-wait').hidden && $('c-start').disabled;
     copyAssert(!copySaving && !copyAdopting && unsure(), how + ': a lost answer left the form saved against the old settings');
+    const said = how === 'save' ? [$('f-saved'), "Couldn't hear back from the save. Your changes may not have been saved; the app is checking."] : [$('s-offer-result'), "Couldn't hear back from the save. The settings may not have been saved; the app is checking."];
+    copyAssert(said[0].textContent === said[1], how + ': a lost answer said ' + said[0].textContent);
     // A start pressed meanwhile, as a key does, waits too.
     const pressedApi = api, asked = [];
     api = (action, ...rest) => (asked.push(action), pressedApi(action, ...rest));
@@ -1361,4 +1363,5 @@ async function checkLostSaveAnswer(st) {
   $('f-in').value = st.after.settings.includes.join('\n');
   unsavedGuard();
   copyAssert($('tab-copy-unsaved').hidden && !unsavedLines().length, 'a refused Save left the form unsaved');
+  copyAssert($('f-saved').textContent === 'save refused', 'a refused Save said ' + $('f-saved').textContent);
 }

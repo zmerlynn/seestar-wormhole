@@ -1197,7 +1197,7 @@ async function copySave() {
       }
       if (copyAnswerLost(e)) copyLostAnswer();
       showErrors({});
-      result('f-saved', e?.error || "Couldn't save settings. Your changes have not been saved. Try saving again.", 'err');
+      result('f-saved', copyAnswerLost(e) ? "Couldn't hear back from the save. Your changes may not have been saved; the app is checking." : e?.error || "Couldn't save settings. Your changes have not been saved. Try saving again.", 'err');
       // Focus brings the answer into view, below the form.
       $('f-saved').focus();
       return;
@@ -1260,7 +1260,7 @@ async function copyAdopt() {
     if (!later) focusOpener();
   } catch (e) {
     if (copyAnswerLost(e)) copyLostAnswer();
-    result('s-offer-result', e?.error || "Couldn't save settings. Try again.", 'err');
+    result('s-offer-result', copyAnswerLost(e) ? "Couldn't hear back from the save. The settings may not have been saved; the app is checking." : e?.error || "Couldn't save settings. Try again.", 'err');
     $('s-offer-result').focus();
   } finally {
     button.disabled = copyAdopting = false;

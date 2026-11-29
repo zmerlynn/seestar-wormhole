@@ -154,7 +154,7 @@ test('a failed first Save is off while it runs and says so, and Enter saves', as
   } finally {
     release();
   }
-  await expect(page.locator('#f-saved')).toHaveText("Couldn't save settings. Your changes have not been saved. Try saving again.");
+  await expect(page.locator('#f-saved')).toHaveText("Couldn't hear back from the save. Your changes may not have been saved; the app is checking.");
   await expect(page.locator('#f-saved')).toBeFocused();
   await expect(page.locator('#f-saved')).toBeInViewport();
   await expect(copySave(page)).toBeEnabled();

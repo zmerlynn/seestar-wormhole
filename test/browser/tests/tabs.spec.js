@@ -451,7 +451,7 @@ test("a Copy Save whose answer is lost stays unsaved for the window's ask and th
     const frame = page.frames().find((f) => f.url().includes('/p/1/'));
     await expect.poll(() => frame.evaluate(() => copySaving)).toBe(false);
     expect(JSON.parse(fs.readFileSync(app.copyFile, 'utf8')).excludes).toEqual(['being-saved']);
-    await expect(profile.locator('#f-saved')).toHaveText("Couldn't save settings. Your changes have not been saved. Try saving again.");
+    await expect(profile.locator('#f-saved')).toHaveText("Couldn't hear back from the save. Your changes may not have been saved; the app is checking.");
     await expect(profile.locator('#tab-copy-unsaved')).toBeVisible();
     await expect(profile.locator('#c-wait')).toBeVisible();
     await page.evaluate(() => window.confirmQuit(1));
