@@ -1224,6 +1224,7 @@ async function copyAdopt() {
   if (button.disabled || stale() || copyHeld() || copyAdopting) return;
   button.disabled = copyAdopting = true;
   $('f-set').disabled = true;
+  unsavedGuard();
   // The form as it is, whichever telescope's token it carries.
   const draft = () => JSON.stringify({...copyInput(), token: ''}), sent = draft();
   result('s-offer-result', '');
@@ -1804,9 +1805,14 @@ const copyHeld = () => copyDirty() || copySaving || lanDirty();
 const lanHeld = () => lanDirty();
 const copyWait = 'Save or cancel your changes to Copy settings first.';
 const lanWait = 'Save or cancel the address on the Connection tab first.';
+// copyUnsaved is whether quitting or closing the tab may lose Copy
+// settings: a Save or the address's folder taken, under way, counts, as
+// it may yet save settings other than the form's, an edit back to the
+// old ones included.
+const copyUnsaved = () => copyDirty() || copySaving || copyAdopting;
 // unsavedLines names the unsaved edits, for Quit and closing a tab.
 function unsavedLines() {
-  return [copyDirty() && 'Copy settings have unsaved changes.', lanDirty() && 'The telescope address has unsaved changes.'].filter(Boolean);
+  return [copyUnsaved() && 'Copy settings have unsaved changes.', lanDirty() && 'The telescope address has unsaved changes.'].filter(Boolean);
 }
 function describe(id, ids) {
   if (ids === ($(id).getAttribute('aria-describedby') || '')) return;
@@ -1855,9 +1861,10 @@ function unsavedGuard() {
   }
   $('f-cancel').disabled = copySaving;
   $('lan-cancel').hidden = !lan;
-  $('tab-copy-unsaved').hidden = !copy;
+  const marked = copyUnsaved();
+  $('tab-copy-unsaved').hidden = !marked;
   $('tab-connection-unsaved').hidden = !lan;
-  if (!$('tab-copy').disabled) describe('tab-copy', copy ? 'unsaved-note' : '');
+  if (!$('tab-copy').disabled) describe('tab-copy', marked ? 'unsaved-note' : '');
   describe('tab-connection', lan ? 'unsaved-note' : '');
 }
 // The LAN form's Cancel puts the saved address back, and drops the

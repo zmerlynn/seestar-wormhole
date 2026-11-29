@@ -1207,3 +1207,83 @@ async function checkCopyStatusOrder(st) {
     copyAssert($('c-pbtn').disabled && !calls.length, how + ': Preview asked with the settings unsaved: ' + JSON.stringify(calls));
   }
 }
+
+// A Save or the address's folder taken, under way, counts as unsaved for
+// quitting and closing the tab, the form edited back to the old settings
+// included, until its answer is in; the form stays as editable as it was.
+async function checkSaveUnderWayUnsaved(st) {
+  const offer = {...st.after, telescope: {...st.after.telescope, offer: {name: 'synthetic', folder: st.after.settings.folder, token: 'offer'}}};
+  for (const how of ['save', 'adopt']) {
+    copyFixture(st, st.unlocked);
+    copyFilled = false;
+    copyFormOpen = false;
+    copyRender(how === 'save' ? st.after : offer);
+    selectTab('copy');
+    let finish;
+    api = action => action === 'settings' || action === 'adopt' ? new Promise(resolve => finish = resolve) : Promise.resolve(st.after);
+    let saving;
+    if (how === 'save') {
+      openCopyForm($('s-change'));
+      $('f-in').value = 'being-saved';
+      unsavedGuard();
+      saving = copySave();
+      $('f-in').value = st.after.settings.includes.join('\n');
+      unsavedGuard();
+      copyAssert(!$('f-in').disabled && !copyDirty(), 'save: the form was locked, or the edit back unsaved');
+    } else saving = copyAdopt();
+    copyAssert(!$('tab-copy-unsaved').hidden && $('tab-copy').getAttribute('aria-describedby') === 'unsaved-note' && JSON.stringify(unsavedLines()) === '["Copy settings have unsaved changes."]', how + ': quitting under way sees nothing unsaved: ' + JSON.stringify(unsavedLines()));
+    // Alone, the page's Quit asks first.
+    const asked = [];
+    let shown = false;
+    act = action => asked.push(action);
+    $('q-confirm').showModal = () => shown = true;
+    $('quit').dispatchEvent({type: 'click'});
+    copyAssert(shown && $('q-cbody').textContent === 'Copy settings have unsaved changes. Quitting discards them.' && !asked.length, how + ': Quit asked nothing: ' + JSON.stringify(asked));
+    finish({settings: st.after.settings});
+    await saving;
+    copyAssert($('tab-copy-unsaved').hidden && !unsavedLines().length, how + ': still unsaved once saved');
+  }
+}
+
+// A refused Save leaves a status read begun before it to show, and the
+// form unsaved; a read after a Save, of another telescope, shows that
+// telescope's settings.
+async function checkCopyStatusAfterSave(st) {
+  copyFixture(st, st.unlocked);
+  copyFilled = false;
+  copyFormOpen = false;
+  copyRender(st.after);
+  openCopyForm($('s-change'));
+  let finish, refuse;
+  const next = {...st.after, copy: {...st.after.copy, title: 'after the refused Save'}};
+  api = action => action === 'status' ? new Promise(resolve => finish = resolve) : new Promise((_, reject) => refuse = reject);
+  const reading = copyRefresh();
+  $('f-in').value = 'draft';
+  unsavedGuard();
+  const saving = copySave();
+  refuse({error: 'save refused'});
+  await saving;
+  finish(next);
+  await reading;
+  copyAssert(copyStatus.copy.title === next.copy.title && copyDirty() && !$('tab-copy-unsaved').hidden, 'a refused Save dropped the status read, or the edit');
+
+  copyFixture(st, st.unlocked);
+  copyFilled = false;
+  copyFormOpen = false;
+  copyRender(st.after);
+  openCopyForm($('s-change'));
+  let finishOld, finishSaved, reads = 0;
+  const newer = {...st.after, settings: {...st.after.settings, includes: ['newly-saved']}};
+  const changed = {...newer, telescope: {...newer.telescope, id: 'changed-telescope'}, settings: {...newer.settings, folder: '/synthetic/changed'}};
+  api = action => action === 'settings' ? new Promise(resolve => finishSaved = resolve) : ++reads === 1 ? new Promise(resolve => finishOld = resolve) : Promise.resolve(changed);
+  const old = copyRefresh();
+  $('f-in').value = 'newly-saved';
+  unsavedGuard();
+  const saved = copySave();
+  association++;
+  finishSaved({settings: newer.settings});
+  await saved;
+  finishOld(st.after);
+  await old;
+  copyAssert(copyTelescope === 'changed-telescope' && copySaved.folder === '/synthetic/changed' && $('f-folder').value === '/synthetic/changed', 'the read after the Save, of another telescope, was dropped');
+}

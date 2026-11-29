@@ -141,3 +141,15 @@ func TestUnsavedHoldsPage(t *testing.T) {
 func TestCopyStatusOrderPage(t *testing.T) {
 	runPageRegression(t, "copy-page-test.js", "checkCopyStatusOrder("+copyPageStatuses(t)+")")
 }
+
+// A Save or adoption under way is unsaved for quitting and closing the
+// tab, an edit back to the old settings included.
+func TestSaveUnderWayUnsavedPage(t *testing.T) {
+	runPageRegression(t, "copy-page-test.js", "checkSaveUnderWayUnsaved("+copyPageStatuses(t)+")")
+}
+
+// A refused Save drops no status read, and a read after a Save of
+// another telescope shows its settings.
+func TestCopyStatusAfterSavePage(t *testing.T) {
+	runPageRegression(t, "copy-page-test.js", "checkCopyStatusAfterSave("+copyPageStatuses(t)+")")
+}

@@ -375,6 +375,48 @@ test("a tab's close answered after the window's ask leaves the window's confirma
   expect(app.child.exitCode).toBe(null);
 });
 
+test("a Copy Save under way is unsaved for the window's ask, its form edited back to the old settings", async ({ page, startApp }) => {
+  const app = await startApp({ 'config.json': lan('127.0.0.1:1'), 'copy.json': (folder) => ({ version: 1, folder }) });
+  await openShell(page, app);
+  const profile = frameOf(page, 1);
+  await profile.getByRole('tab', { name: 'Copy', exact: true }).click();
+  await profile.locator('#s-change').click();
+  // The Save is written, but its answer, and any status read that would
+  // tell the page of it, are held.
+  let release, written;
+  const gate = new Promise((resolve) => release = resolve), saved = new Promise((resolve) => written = resolve);
+  await page.route('**/copy/api/status', async (route) => {
+    await gate;
+    await route.continue();
+  });
+  await page.route('**/copy/api/settings', async (route) => {
+    const response = await route.fetch();
+    written();
+    await gate;
+    await route.fulfill({ response });
+  });
+  try {
+    await profile.getByLabel('Leave out', { exact: true }).fill('being-saved');
+    await profile.locator('#f-save').click();
+    await saved;
+    await profile.getByLabel('Leave out', { exact: true }).fill('');
+    expect(JSON.parse(fs.readFileSync(app.copyFile, 'utf8')).excludes).toEqual(['being-saved']);
+    await expect(profile.locator('#tab-copy-unsaved')).toBeVisible();
+    await page.evaluate(() => window.confirmQuit(1));
+    await expect(page.locator('#k-confirm')).toBeVisible();
+    await expect(page.locator('#k-cbody')).toHaveText('Copy settings have unsaved changes. Quitting discards them.');
+    expect(await page.evaluate(() => said)).toBe('shown');
+    await page.locator('#k-ccancel').click();
+  } finally {
+    release();
+  }
+  // Saved, the edit back is an edit from the new settings.
+  const frame = page.frames().find((f) => f.url().includes('/p/1/'));
+  await expect.poll(() => frame.evaluate(() => copySaving)).toBe(false);
+  await expect(profile.locator('#tab-copy-unsaved')).toBeVisible();
+  expect(app.child.exitCode).toBe(null);
+});
+
 test("with nothing to ask, the window's ask says so and shows nothing", async ({ page, startApp }) => {
   const app = await startApp({ 'config.json': lan() });
   await openShell(page, app);

@@ -274,7 +274,9 @@ folder** wait, saying **Save or cancel your changes to Copy settings
 first.** The Copy tab shows a dot for unsaved changes, and Browse and Free
 up space say they use the saved settings. The Copy actions also wait
 while a Save is under way, and **Cancel** is off until its answer is in;
-changes made meanwhile stay in the form, unsaved. A blank pattern line isn't a change. You can't
+changes made meanwhile stay in the form, unsaved. Until then, and while
+the address's folder is being taken, the dot shows, and Quit and closing
+the tab ask first. A blank pattern line isn't a change. You can't
 change the settings while copying runs, and **Copy settings…** is hidden
 then:
 
