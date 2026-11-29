@@ -766,6 +766,42 @@ test('a Save under way holds Preview and Cancel until its answer is in', async (
   await expect(page.locator('#c-wait')).toBeHidden();
 });
 
+test('a status read that a Save overtakes leaves an edit back to the old settings unsaved', async ({ page, startApp }) => {
+  const app = await startApp(copying(false));
+  await openCopy(page, app.url);
+  await button(page, 'Change…').click();
+  // The next status read is held until after the Save.
+  let release, received, first = true, answered = false;
+  const gate = new Promise(resolve => release = resolve), entered = new Promise(resolve => received = resolve);
+  await page.route('**/copy/api/status', async route => {
+    if (!first) return route.continue();
+    first = false;
+    const response = await route.fetch();
+    received();
+    await gate;
+    await route.fulfill({ response });
+    answered = true;
+  });
+  await page.evaluate(() => void copyRefresh());
+  await entered;
+  await field(page, 'Leave out').fill('newly-saved');
+  await page.locator('#f-save').click();
+  await expect(page.locator('#f-saved')).toHaveText('Settings saved.');
+  await button(page, 'Change…').click();
+  await field(page, 'Leave out').fill('');
+  const asked = [];
+  page.on('request', r => {
+    if (/\/copy\/api\/(start|check|preview)/.test(r.url())) asked.push(r.url());
+  });
+  release();
+  await expect.poll(() => answered).toBe(true);
+  // As the late answer lands, before any later read could mend it.
+  expect(await page.evaluate(() => ({ unsaved: !$('tab-copy-unsaved').hidden, preview: $('c-pbtn').disabled, wait: $('c-wait').textContent }))).toEqual({ unsaved: true, preview: true, wait: copyWait });
+  await page.evaluate(() => press({ currentTarget: $('c-pbtn') }, 'preview'));
+  expect(readJSON(app.copyFile).excludes).toEqual(['newly-saved']);
+  expect(asked).toEqual([]);
+});
+
 test('a focused action turned off by unsaved changes passes focus to its note', async ({ page, startApp }) => {
   const app = await startApp(copying(false));
   await openCopy(page, app.url);
