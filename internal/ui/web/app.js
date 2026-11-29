@@ -1829,8 +1829,17 @@ function unsavedGuard() {
   }
   $('f-cancel').disabled = copySaving;
   $('lan-cancel').hidden = !lan;
+  const changed = $('tab-copy-unsaved').hidden !== !copy || $('tab-connection-unsaved').hidden !== !lan;
   $('tab-copy-unsaved').hidden = !copy;
   $('tab-connection-unsaved').hidden = !lan;
+  // The shell tells the app at once, so that closing the window just
+  // after an edit asks first.
+  if (changed) {
+    try {
+      if (window.parent !== window) window.parent.unsavedChanged?.();
+    } catch (_) {
+    }
+  }
   if (!$('tab-copy').disabled) describe('tab-copy', copy ? 'unsaved-note' : '');
   describe('tab-connection', lan ? 'unsaved-note' : '');
 }

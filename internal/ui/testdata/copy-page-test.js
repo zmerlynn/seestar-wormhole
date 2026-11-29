@@ -1008,6 +1008,22 @@ async function checkUnsavedHolds(st) {
   calls = [];
   await pressAll();
   copyAssert(asked().every(a => a === 'delete:find'), 'unsaved Copy settings let Copy ask ' + JSON.stringify(asked()));
+  // What is unsaved changing tells the shell at once, and only a change.
+  fresh();
+  let told = 0;
+  window.parent = {unsavedChanged: () => told++};
+  openCopyForm($('s-change'));
+  unsavedGuard();
+  told = 0;
+  $('f-in').value = 'told';
+  $('f-in').dispatchEvent({type: 'input'});
+  unsavedGuard();
+  copyAssert(told === 1, 'an edit told the shell ' + told + ' times');
+  $('lan-address').value = '192.0.2.21';
+  $('lan-address').dispatchEvent({type: 'input'});
+  closeCopyForm();
+  copyAssert(told === 3, 'an address edit and Cancel told the shell ' + told + ' times');
+  delete window.parent;
   // Copying that begins to wait to start as the app opens, with the form
   // edited, locks it as copying on does and keeps the edits unsaved; once
   // the wait ends they are there to save.
