@@ -1357,9 +1357,10 @@ function renderCopy(v) {
   put('copy-chip', v.chip);
   chip.hidden = !state?.copy_unlocked || !copySaved || !v.chip;
   activityChip('preview-chip', v.preview?.chip, v.preview?.state);
-  // Settings can't change, nor the history clear, while copying is on.
-  $('f-set').disabled = v.on || stale();
-  copyOn = v.on;
+  // Settings can't change, nor the history clear, while copying is on
+  // or waits to start as the app opens.
+  copyOn = v.on || !!v.waiting;
+  $('f-set').disabled = copyOn || stale();
   if (!copyOn && copyLockAsked) {
     copyLockAsked = false;
     copyFormOpen = true;

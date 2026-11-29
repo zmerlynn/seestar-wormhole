@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -345,6 +347,76 @@ func TestMountStartGivesWayToPage(t *testing.T) {
 		synctest.Wait()
 		if m.s.copy.on() || dialed.Load() != 1 {
 			t.Errorf("after the next looks: on %v after %d dials, want the page's one", m.s.copy.on(), dialed.Load())
+		}
+	})
+}
+
+// While copying waits to start as the app opens, the settings are locked as
+// while copying is on, and the status says it waits; Stop unlocks them,
+// and nothing is copied after, though the target comes.
+func TestMountStopEndsTheWaitToStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var ready atomic.Bool
+		var dialed atomic.Int32
+		set := savedAt(t.TempDir())
+		set.StartCopying = true
+		m := NewMount(t.Context(), MountOptions{
+			Addr: testAddr, StateDir: t.TempDir(), Settings: set, Log: slog.New(slog.DiscardHandler),
+			Target: func() (Target, error) {
+				if !ready.Load() {
+					return Target{}, errors.New("Not connected")
+				}
+				return Target{Endpoint: testEndpoint, Device: "synthetic", Run: 1}, nil
+			},
+			Dial: func(context.Context, Target) (remote.Session, error) {
+				dialed.Add(1)
+				return remote.NewFake(fstest.MapFS{"MyWorks/a.jpg": image("abc")}), nil
+			},
+		})
+		defer m.Quit()
+		serve := func(method, target, body string) *httptest.ResponseRecorder {
+			if method == "POST" {
+				body = withToken(m.s, target, body)
+			}
+			r := httptest.NewRequest(method, target, strings.NewReader(body))
+			r.Host = testAddr.String()
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			m.ServeHTTP(w, r)
+			return w
+		}
+		waiting := func() bool {
+			var st struct {
+				Copy copyView `json:"copy"`
+			}
+			if err := json.Unmarshal(serve("GET", "/copy/api/status", "").Body.Bytes(), &st); err != nil {
+				t.Fatal(err)
+			}
+			return st.Copy.Waiting
+		}
+		input := `{"folder":` + quote(set.Folder) + `,"interval":"5","files_at_once":"2","excludes":[],"includes":[],"skip_built_in":true,"start_copying":true}`
+		m.Start()
+		synctest.Wait()
+		if !waiting() {
+			t.Fatal("the status doesn't say copying waits to start")
+		}
+		if w := serve("POST", "/copy/api/settings", input); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Stop copying to change settings.") {
+			t.Errorf("Save while waiting = %d %s, want the lock", w.Code, w.Body.String())
+		}
+		if w := serve("POST", "/copy/api/copy", `{"action":"stop"}`); w.Code != http.StatusOK {
+			t.Fatalf("stop = %d %s", w.Code, w.Body.String())
+		}
+		if waiting() {
+			t.Error("the status still says copying waits after Stop")
+		}
+		if w := serve("POST", "/copy/api/settings", input); w.Code != http.StatusOK {
+			t.Errorf("Save after Stop = %d %s", w.Code, w.Body.String())
+		}
+		ready.Store(true)
+		time.Sleep(3 * startEvery)
+		synctest.Wait()
+		if m.s.copy.on() || dialed.Load() != 0 {
+			t.Errorf("after Stop: on %v after %d dials, want nothing copied", m.s.copy.on(), dialed.Load())
 		}
 	})
 }

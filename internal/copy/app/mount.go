@@ -198,11 +198,16 @@ var startEvery = time.Second
 // startWhenReady turns copying on as the app opens, once there is a
 // target: through the account it waits for the connection and never starts
 // it. It gives up once copying has started since the app opened, even from
-// the page, the setting is off, the app quits, or a start fails with a
+// the page, Stop is pressed, the setting is off, the app quits, or a start fails with a
 // target there. Whether to wait is decided by the look that refused the
 // start, not by a second look, which may find a target that came since.
 func (s *server) startWhenReady(ctx context.Context, every time.Duration) {
 	defer guard.Recover(s.log, "starting copying")
+	defer func() {
+		s.mu.Lock()
+		s.waiting = false
+		s.mu.Unlock()
+	}()
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {

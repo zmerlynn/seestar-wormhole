@@ -641,7 +641,8 @@ func timeLeft(copying time.Duration, speed float64, remaining int64) string {
 // copyView is the Copy tab's state and its text, for the page.
 type copyView struct {
 	State    string        `json:"state"`
-	On       bool          `json:"on"` // copying is on or stopping: Settings are locked
+	On       bool          `json:"on"`                // copying is on or stopping: Settings are locked
+	Waiting  bool          `json:"waiting,omitempty"` // copying waits to start as the app opens: Settings are locked
 	Chip     string        `json:"chip"`
 	Contact  string        `json:"contact"`
 	Title    string        `json:"title"`
