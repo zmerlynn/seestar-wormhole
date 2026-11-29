@@ -326,6 +326,33 @@ func TestNativeCancelBeforeShown(t *testing.T) {
 	})
 }
 
+// A close the moment Cancel is heard is a new ask, judged afresh, and
+// the canceled ask's wait neither ends it nor quits for it.
+func TestNativeCloseRightAfterCancel(t *testing.T) {
+	runNative(t, time.Now(), func(n *nativeRun) {
+		id := n.close()
+		n.say("shown", id)
+		n.say("canceled", id)
+		next := n.close()
+		if next != id+1 {
+			t.Fatalf("the close right after Cancel asked %d", next)
+		}
+		for range 10 {
+			n.say("shown", next)
+			if n.quits(50 * time.Millisecond) {
+				t.Fatal("quit while the new ask's confirmation showed")
+			}
+		}
+		if again := n.close(); again != -1 {
+			t.Fatalf("the new ask was no longer pending: %d", again)
+		}
+		n.say("clean", next)
+		if !n.quits(nativeAnswer) {
+			t.Fatal("the new ask, clean, didn't quit")
+		}
+	})
+}
+
 // A shell that never answers, or that stops saying its confirmation
 // shows, as one that crashed, or was reloaded or replaced and polls on
 // with no confirmation, doesn't hold quitting up.

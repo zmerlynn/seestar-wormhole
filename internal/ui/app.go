@@ -450,11 +450,11 @@ func (a *app) live(mark time.Time, wait time.Duration) bool {
 // closeAsk is an ask to quit the window made of the shell, numbered id,
 // and what the shell said of it as it asked for the tabs: clean, that
 // nothing is copying or unsaved; shown, when it last said its
-// confirmation shows; canceled, that the user canceled it.
+// confirmation shows.
 type closeAsk struct {
-	id              int64
-	shown           time.Time
-	clean, canceled bool
+	id    int64
+	shown time.Time
+	clean bool
 }
 
 // askClose is the ask to quit for a close of the window: the one
@@ -481,8 +481,8 @@ func (a *app) askClose(quiet time.Duration) (id int64, fresh bool) {
 // copying or unsaved, or doesn't say within answer that it is or that
 // its confirmation shows, or stops saying it shows for quiet, as one
 // reloaded, crashed or navigated away does. A live confirmation holds as
-// long as the user likes. Canceled, quitting or ctx ending, it doesn't,
-// and the ask is no longer pending.
+// long as the user likes. Canceled, the ask is already done, and it
+// doesn't; quitting or ctx ending, it doesn't, and the ask is done.
 func (a *app) settleClose(ctx context.Context, id int64, answer, quiet time.Duration) bool {
 	asked := time.Now()
 	for {
@@ -490,7 +490,7 @@ func (a *app) settleClose(ctx context.Context, id int64, answer, quiet time.Dura
 		c := a.closing
 		a.closes.Unlock()
 		switch {
-		case ctx.Err() != nil || a.quitting.Load() || c.id != id || c.canceled:
+		case ctx.Err() != nil || a.quitting.Load() || c.id != id:
 			a.closes.Lock()
 			if a.closing.id == id {
 				a.closing = closeAsk{}
@@ -509,7 +509,8 @@ func (a *app) settleClose(ctx context.Context, id int64, answer, quiet time.Dura
 
 // report takes what the shell said of the pending ask to quit as it asked
 // for the tabs; what it says of any other, as an old request arriving
-// late, or nothing, as a page reloaded since, changes nothing.
+// late, or nothing, as a page reloaded since, changes nothing. Canceled,
+// the ask is no longer pending, so a close just after is a new one.
 func (a *app) report(q url.Values) {
 	a.seen.Store(time.Now().UnixNano())
 	a.closes.Lock()
@@ -519,7 +520,7 @@ func (a *app) report(q url.Values) {
 	}
 	switch strconv.FormatInt(a.closing.id, 10) {
 	case q.Get("canceled"):
-		a.closing.canceled = true
+		a.closing = closeAsk{}
 	case q.Get("shown"):
 		a.closing.shown = time.Now()
 	case q.Get("clean"):

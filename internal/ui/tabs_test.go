@@ -1051,15 +1051,24 @@ func TestTabsPollReportsShell(t *testing.T) {
 		t.Fatalf("another ask's answer was heard: %+v", a.closing)
 	}
 	poll("?shown=1")
-	if a.closing.shown.IsZero() || a.closing.canceled || a.closing.clean {
+	if a.closing.shown.IsZero() || a.closing.clean {
 		t.Fatalf("shown not heard: %+v", a.closing)
-	}
-	poll("?canceled=1")
-	if !a.closing.canceled {
-		t.Fatalf("canceled not heard: %+v", a.closing)
 	}
 	poll("?clean=1")
 	if !a.closing.clean {
 		t.Fatalf("clean not heard: %+v", a.closing)
+	}
+	// Canceled, the ask is done at once: the next close is a new ask,
+	// which word of the old one doesn't answer.
+	poll("?canceled=1")
+	if a.closing != (closeAsk{}) {
+		t.Fatalf("canceled not heard: %+v", a.closing)
+	}
+	if id, fresh := a.askClose(time.Second); id != 2 || !fresh {
+		t.Fatalf("asked %d after Cancel, fresh %v", id, fresh)
+	}
+	poll("?canceled=1&shown=1&clean=1")
+	if a.closing != (closeAsk{id: 2}) {
+		t.Fatalf("the canceled ask's answer was heard: %+v", a.closing)
 	}
 }
