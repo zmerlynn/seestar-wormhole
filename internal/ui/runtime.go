@@ -394,8 +394,12 @@ func runUIPresented(ctx context.Context, root string, out, logs io.Writer, run r
 	httpServer := newHTTPServer(a)
 	done := make(chan error, 1)
 	go func() { done <- httpServer.Serve(listener) }()
+	// A quit waits on the shell's judgment for less than the shell has to
+	// answer, so that a shell slowed by the wait still answers before the
+	// window quits for want of one.
 	shell := &windowShell{live: func(mark time.Time) bool { return a.live(mark, 2*time.Second) }, ask: func() (int64, bool) { return a.askClose(3 * time.Second) },
-		settle: func(ctx context.Context, id int64) bool { return a.settleClose(ctx, id, 2*time.Second, 3*time.Second) }}
+		settle: func(ctx context.Context, id int64) bool { return a.settleClose(ctx, id, 2*time.Second, 3*time.Second) },
+		judged: func(id int64) bool { return a.judged(id, time.Second) }}
 	windowCtx, windowDone := context.WithCancel(context.WithValue(context.WithValue(context.Background(), versionKey{}, a.version), windowShellKey{}, shell))
 	defer windowDone()
 	cleanupDone := make(chan struct{})

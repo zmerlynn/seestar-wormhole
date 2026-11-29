@@ -232,9 +232,9 @@ func (n *nativeRun) quits(wait time.Duration) bool {
 	}
 }
 
-// Bounds of the runs: the shell's answer to an ask, and its saying its
-// confirmation shows.
-const nativeAnswer, nativeQuiet = 300 * time.Millisecond, 400 * time.Millisecond
+// Bounds of the runs: the shell's answer to an ask, its saying its
+// confirmation shows, and a quit's wait on its judgment.
+const nativeAnswer, nativeQuiet, nativeJudge = 300 * time.Millisecond, 400 * time.Millisecond, 100 * time.Millisecond
 
 // runNative runs check in a window closed by shouldQuit and by closing,
 // whose shell polled last at polled.
@@ -246,7 +246,8 @@ func runNative(t *testing.T, polled time.Time, check func(n *nativeRun)) {
 			n := &nativeRun{t: t, a: &app{host: "127.0.0.1:1", token: "synthetic-token", quit: make(chan struct{})}, asked: make(chan int64, 4), requested: make(chan struct{}, 4), trigger: trigger}
 			n.a.seen.Store(polled.UnixNano())
 			shell := &windowShell{ask: func() (int64, bool) { return n.a.askClose(3 * time.Second) },
-				settle: func(ctx context.Context, id int64) bool { return n.a.settleClose(ctx, id, nativeAnswer, nativeQuiet) }}
+				settle: func(ctx context.Context, id int64) bool { return n.a.settleClose(ctx, id, nativeAnswer, nativeQuiet) },
+				judged: func(id int64) bool { return n.a.judged(id, nativeJudge) }}
 			runWindow(context.WithValue(ctx, windowShellKey{}, shell), "synthetic", func() { n.requested <- struct{}{} }, nil, func(c windowCallbacks) windowActions {
 				n.c = c
 				return windowActions{quit: func() {}, exec: func(js string) {
@@ -287,6 +288,64 @@ func TestNativeIdleCloseQuits(t *testing.T) {
 		n.say("clean", id)
 		if !n.quits(nativeAnswer / 2) {
 			t.Fatal("the shell said nothing is unsaved and the window didn't quit")
+		}
+	})
+}
+
+// A quit, as an Apple event or logging out asks, is accepted at once
+// when the shell says, while it waits, that there is nothing to ask, and
+// refused as soon as it says its confirmation shows. A shell that says
+// nothing in time has it refused, and its ask goes on as a close's.
+func TestNativeQuitWaitsOnJudgment(t *testing.T) {
+	runNative(t, time.Now(), func(n *nativeRun) {
+		if n.trigger != "quit" {
+			return
+		}
+		go func() { n.say("clean", <-n.asked) }()
+		if !n.c.shouldQuit() {
+			n.t.Fatal("a quit with nothing to ask was refused")
+		}
+		if !n.quits(nativeJudge) {
+			n.t.Fatal("an accepted quit didn't quit")
+		}
+	})
+	runNative(t, time.Now(), func(n *nativeRun) {
+		if n.trigger != "quit" {
+			return
+		}
+		shown := make(chan int64, 1)
+		go func() {
+			id := <-n.asked
+			n.say("shown", id)
+			shown <- id
+		}()
+		start := time.Now()
+		if n.c.shouldQuit() {
+			n.t.Fatal("a quit was accepted with its confirmation showing")
+		}
+		if waited := time.Since(start); waited >= nativeJudge {
+			n.t.Fatalf("a quit waited %v with its confirmation showing", waited)
+		}
+		id := <-shown
+		for range 10 {
+			n.say("shown", id)
+			if n.quits(50 * time.Millisecond) {
+				n.t.Fatal("quit with its confirmation showing")
+			}
+		}
+	})
+	runNative(t, time.Now(), func(n *nativeRun) {
+		if n.trigger != "quit" {
+			return
+		}
+		if n.c.shouldQuit() {
+			n.t.Fatal("a quit the shell didn't judge was accepted")
+		}
+		id := <-n.asked
+		n.say("shown", id)
+		n.say("canceled", id)
+		if n.quits(2 * nativeQuiet) {
+			n.t.Fatal("quit after the confirmation was canceled")
 		}
 	})
 }

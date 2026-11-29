@@ -507,6 +507,24 @@ func (a *app) settleClose(ctx context.Context, id int64, answer, quiet time.Dura
 	}
 }
 
+// judged waits up to wait for the shell to judge the ask to quit id, and
+// is whether it said that nothing is copying or unsaved: not once it
+// says its confirmation shows, or the ask is done or the app quitting.
+func (a *app) judged(id int64, wait time.Duration) bool {
+	for end := time.Now().Add(wait); ; {
+		a.closes.Lock()
+		c := a.closing
+		a.closes.Unlock()
+		switch {
+		case c.id == id && c.clean:
+			return true
+		case c.id != id || !c.shown.IsZero() || a.quitting.Load() || !time.Now().Before(end):
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // report takes what the shell said of the pending ask to quit as it asked
 // for the tabs; what it says of any other, as an old request arriving
 // late, or nothing, as a page reloaded since, changes nothing. Canceled,
