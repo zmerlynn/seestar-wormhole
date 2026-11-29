@@ -66,7 +66,8 @@ func TestShellQuit(t *testing.T) { runShellRegression(t, "checkQuit()") }
 // the form.
 func TestShellUnsaved(t *testing.T) { runShellRegression(t, "checkUnsaved()") }
 
-// With nothing unsaved or copying, the window's ask quits at once.
+// With nothing unsaved or copying, the window's ask says so, and a
+// page's Quit quits at once.
 func TestShellSavedQuit(t *testing.T) { runShellRegression(t, "checkSavedQuit()") }
 
 // Ctrl+Tab and Ctrl+Shift+Tab switch tabs, from the shell or a page, and

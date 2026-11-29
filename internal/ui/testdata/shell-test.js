@@ -5,14 +5,15 @@ const settle = async () => {for (let i = 0; i < 20; i++) await Promise.resolve()
 const assert = (ok, message) => {if (!ok) throw new Error(message);};
 // app is the app double: its tabs, its closed profiles, and the requests
 // the shell made; refuse answers an action with a refusal once.
-// polls, what each poll for the tabs said in its query.
+// polls, what each poll for the tabs said in its query, and whether the
+// confirmation showed as it did.
 const app = {tabs: [], closed: [], profiles: true, pick: {seq: 0, path: ''}, requests: [], polls: [], refuse: {}, next: 2};
 const tabEntry = (n, label, rest = {}) => ({path: '/p/' + n + '/', name: label === 'Default' ? 'default' : label, label, copying: false, active: false, ...rest});
 testFetch = async (url, options) => {
   assert(options.headers['X-Seestar-Token'] === 'synthetic-token', 'no token on ' + url);
   const [action, query = ''] = url.replace(/^api\//, '').split('?'), body = options.body ? JSON.parse(options.body) : undefined;
   if (body !== undefined) app.requests.push([action, body]);
-  if (action === 'tabs') app.polls.push(query);
+  if (action === 'tabs') app.polls.push({query, open: !!$('k-confirm').open});
   const reply = (status, v) => ({ok: status === 200, status, json: async () => v});
   if (app.refuse[action]) {
     const refusal = app.refuse[action];
@@ -234,40 +235,50 @@ async function checkUnsaved() {
   await window.confirmQuit();
   assert($('k-cbody').textContent === 'Copy settings have unsaved changes. Quitting discards them.', 'alone: ' + $('k-cbody').textContent);
   $('k-ccancel').dispatchEvent({type: 'click'});
-  // Each poll tells the app, numbered, so that the window's close asks
-  // the shell; a page's change tells it at once. The window's ask is
-  // taken up by a poll after its confirmation shows, and Cancel says the
-  // shell is done with it.
-  const said = () => app.polls.map(q => q.replace(/^seq=\d+&?/, ''));
-  const numbers = () => app.polls.map(q => +q.match(/^seq=(\d+)/)[1]);
+  // The window's ask is judged as things are when it comes, an edit just
+  // made included. The app hears the confirmation shows once it does,
+  // and that it was canceled until the window asks again.
+  const said = () => app.polls.map(p => p.query);
+  testPages['/p/1/'].copyUnsaved = false;
+  await refresh();
+  testPages['/p/1/'].copyUnsaved = true;
   app.polls = [];
-  window.unsavedChanged();
-  assert(JSON.stringify(said()) === '["unsaved=1"]', 'a page change polled: ' + JSON.stringify(app.polls));
-  const asking = window.confirmQuit(7);
-  assert(JSON.stringify(said()) === '["unsaved=1","unsaved=1"]' && !$('k-confirm').open, 'took up the ask before its confirmation showed: ' + JSON.stringify(app.polls));
-  await asking;
-  assert(JSON.stringify(said()) === '["unsaved=1","unsaved=1","unsaved=1&ask=7"]' && $('k-confirm').open, 'polls: ' + JSON.stringify(app.polls));
+  await window.confirmQuit(7);
+  await settle();
+  assert($('k-confirm').open && JSON.stringify(app.polls) === '[{"query":"","open":false},{"query":"shown=7","open":true}]', 'ask: ' + JSON.stringify(app.polls));
   await refresh();
   $('k-ccancel').dispatchEvent({type: 'click'});
+  await settle();
   await refresh();
-  const n = numbers();
-  assert(JSON.stringify(said().slice(3)) === '["unsaved=1&ask=7","unsaved=1&done=7","unsaved=1&done=7"]' && n.every((v, i) => !i || v > n[i - 1]), 'Cancel: ' + JSON.stringify(app.polls));
-  // Quit keeps the ask taken up until the app quits.
+  assert(JSON.stringify(said()) === '["","shown=7","shown=7","canceled=7","canceled=7"]', 'Cancel: ' + JSON.stringify(app.polls));
+  // Escape cancels as Cancel does.
   await window.confirmQuit(8);
+  $('k-confirm').close();
+  await settle();
+  assert(JSON.stringify(said().slice(5)) === '["canceled=7","shown=8","canceled=8"]', 'Escape: ' + JSON.stringify(app.polls));
+  // Quit no longer says it shows, and quits.
+  await window.confirmQuit(9);
+  await settle();
   $('k-cgo').dispatchEvent({type: 'click'});
   await settle();
-  assert(JSON.stringify(said().at(-1)) === '"unsaved=1&ask=8&done=7"' && JSON.stringify(app.requests.at(-1)) === '["quit",{}]', 'Quit: ' + JSON.stringify(app.polls));
+  await refresh();
+  assert(JSON.stringify(said().slice(8)) === '["canceled=8","shown=9",""]' && JSON.stringify(app.requests.at(-1)) === '["quit",{}]', 'Quit: ' + JSON.stringify(app.polls));
 }
 
-// Saved, the window's ask quits at once, which is the shell's answer.
+// Saved, the window's ask is answered: nothing to ask, which the app
+// quits on; a page's Quit quits at once.
 async function checkSavedQuit() {
   app.tabs = [tabEntry(1, 'Default')];
   testPages['/p/1/'] = {tone: 'off', words: 'Not connected.', chip: {hidden: true, className: 'chip off', textContent: ''}};
   await refresh();
   app.polls = [];
+  app.requests = [];
   await window.confirmQuit(8);
   await settle();
-  assert(!$('k-confirm').open && JSON.stringify(app.requests.at(-1)) === '["quit",{}]' && app.polls.length === 1 && /^seq=\d+$/.test(app.polls[0]), 'saved, quit asked: ' + JSON.stringify(app.requests) + ' ' + JSON.stringify(app.polls));
+  assert(!$('k-confirm').open && !app.requests.length && JSON.stringify(app.polls.map(p => p.query)) === '["","clean=8"]', 'saved, the window asked: ' + JSON.stringify(app.requests) + ' ' + JSON.stringify(app.polls));
+  await window.confirmQuit();
+  await settle();
+  assert(!$('k-confirm').open && JSON.stringify(app.requests) === '[["quit",{}]]', 'saved, quit asked: ' + JSON.stringify(app.requests));
 }
 
 async function checkSwitchKeys() {

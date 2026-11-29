@@ -75,17 +75,13 @@ type app struct {
 	activate func()
 	// seen is when the shell last asked for the tabs, in Unix
 	// nanoseconds: an activation reloads the window only when it isn't
-	// live. The shell numbers its asks, reported the newest's, and says in
-	// each whether a tab has unsaved edits, which only its page sees:
-	// unsaved is what the newest said. answered is the last ask to quit
-	// the shell took up, by showing its confirmation; retired the last it
-	// is done with, its confirmation canceled.
-	seen     atomic.Int64
-	reports  sync.Mutex
-	reported int64
-	unsaved  atomic.Bool
-	answered atomic.Int64
-	retired  atomic.Int64
+	// live, and a close quits at once.
+	seen atomic.Int64
+	// closing is the window's pending ask to quit, as the shell answered
+	// it so far, under closes; closeIDs numbers the asks.
+	closes   sync.Mutex
+	closing  closeAsk
+	closeIDs int64
 }
 
 // tab is an open profile: its folder, held by its ui.lock, and the
@@ -435,55 +431,13 @@ func (a *app) holder(self *tab, bind string, port uint16) (proxy.Holder, bool) {
 	return proxy.Holder{}, false
 }
 
-// busy is whether any tab is copying.
-func (a *app) busy() bool {
-	for _, t := range a.open() {
-		if t.server.copy != nil && t.server.copy.Busy() {
-			return true
-		}
-	}
-	return false
-}
-
 // live is whether the shell asked for the tabs since mark, waiting up to
 // wait for it to: a shell that is showing asks every second, and at once
 // when its window is shown.
 func (a *app) live(mark time.Time, wait time.Duration) bool {
-	return holdsWithin(wait, func() bool { return a.seen.Load() >= mark.UnixNano() })
-}
-
-// took is whether the shell took up the ask to quit numbered ask, waiting
-// up to wait for it to: it says so as it asks for the tabs once its
-// confirmation shows, or quits.
-func (a *app) took(ask int64, wait time.Duration) bool {
-	return holdsWithin(wait, func() bool { return a.quitting.Load() || a.answered.Load() >= ask })
-}
-
-// held waits while the shell shows its confirmation of the ask to quit
-// numbered ask, for as long as the user likes: true once it is done
-// with it, quitting or canceled, or ctx ends; false once the shell hasn't
-// asked for the tabs for quiet, as one that crashed or was navigated away
-// with its confirmation showing.
-func (a *app) held(ctx context.Context, ask int64, quiet time.Duration) bool {
-	for {
-		switch {
-		case ctx.Err() != nil || a.quitting.Load() || a.retired.Load() >= ask:
-			return true
-		case time.Since(time.Unix(0, a.seen.Load())) >= quiet:
-			return false
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-}
-
-// holdsWithin is whether done holds, waiting up to wait for it to.
-func holdsWithin(wait time.Duration, done func() bool) bool {
 	deadline := time.Now().Add(wait)
 	for {
-		if done() {
+		if a.seen.Load() >= mark.UnixNano() {
 			return true
 		}
 		if time.Now().After(deadline) {
@@ -493,36 +447,84 @@ func holdsWithin(wait time.Duration, done func() bool) bool {
 	}
 }
 
-// report takes what the shell said as it asked for the tabs: whether a
-// tab has unsaved edits, unless a newer ask said otherwise first, and the
-// asks to quit it took up and is done with. A shell that went quiet, as
-// one reloaded, is heard whatever its numbering.
+// closeAsk is an ask to quit the window made of the shell, numbered id,
+// and what the shell said of it as it asked for the tabs: clean, that
+// nothing is copying or unsaved; shown, when it last said its
+// confirmation shows; canceled, that the user canceled it.
+type closeAsk struct {
+	id              int64
+	shown           time.Time
+	clean, canceled bool
+}
+
+// askClose is the ask to quit for a close of the window: the one
+// pending, again, or a new one, fresh, the shell to be asked; none, 0,
+// when the shell hasn't asked for the tabs within quiet, as one that
+// crashed or was navigated away, or the app is quitting, and the window
+// quits at once.
+func (a *app) askClose(quiet time.Duration) (id int64, fresh bool) {
+	a.closes.Lock()
+	defer a.closes.Unlock()
+	if a.closing.id != 0 {
+		return a.closing.id, false
+	}
+	if a.quitting.Load() || time.Since(time.Unix(0, a.seen.Load())) >= quiet {
+		return 0, false
+	}
+	a.closeIDs++
+	a.closing = closeAsk{id: a.closeIDs}
+	return a.closing.id, true
+}
+
+// settleClose waits until the shell is done with the ask to quit id, and
+// is whether the window quits: it does once the shell says nothing is
+// copying or unsaved, or doesn't say within answer that it is or that
+// its confirmation shows, or stops saying it shows for quiet, as one
+// reloaded, crashed or navigated away does. A live confirmation holds as
+// long as the user likes. Canceled, quitting or ctx ending, it doesn't,
+// and the ask is no longer pending.
+func (a *app) settleClose(ctx context.Context, id int64, answer, quiet time.Duration) bool {
+	asked := time.Now()
+	for {
+		a.closes.Lock()
+		c := a.closing
+		a.closes.Unlock()
+		switch {
+		case ctx.Err() != nil || a.quitting.Load() || c.id != id || c.canceled:
+			a.closes.Lock()
+			if a.closing.id == id {
+				a.closing = closeAsk{}
+			}
+			a.closes.Unlock()
+			return false
+		case c.clean, c.shown.IsZero() && time.Since(asked) >= answer, !c.shown.IsZero() && time.Since(c.shown) >= quiet:
+			return true
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// report takes what the shell said of the pending ask to quit as it asked
+// for the tabs; what it says of any other, as an old request arriving
+// late, or nothing, as a page reloaded since, changes nothing.
 func (a *app) report(q url.Values) {
-	seq, _ := strconv.ParseInt(q.Get("seq"), 10, 64)
-	a.reports.Lock()
-	if seq > a.reported || time.Since(time.Unix(0, a.seen.Load())) >= 3*time.Second {
-		a.reported = seq
-		a.unsaved.Store(q.Has("unsaved"))
-		a.seen.Store(time.Now().UnixNano())
+	a.seen.Store(time.Now().UnixNano())
+	a.closes.Lock()
+	defer a.closes.Unlock()
+	if a.closing.id == 0 {
+		return
 	}
-	a.reports.Unlock()
-	raise(&a.answered, q.Get("ask"))
-	raise(&a.retired, q.Get("done"))
-}
-
-// raise sets n to the number s, if it is larger.
-func raise(n *atomic.Int64, s string) {
-	v, err := strconv.ParseInt(s, 10, 64)
-	for old := n.Load(); err == nil && v > old && !n.CompareAndSwap(old, v); old = n.Load() {
+	switch strconv.FormatInt(a.closing.id, 10) {
+	case q.Get("canceled"):
+		a.closing.canceled = true
+	case q.Get("shown"):
+		a.closing.shown = time.Now()
+	case q.Get("clean"):
+		a.closing.clean = true
 	}
-}
-
-// confirmQuit is whether quitting asks the shell first: some tab is
-// copying, or the shell said a tab has unsaved edits, and the shell asked
-// for the tabs lately. A shell that doesn't take the ask up never holds
-// quitting up.
-func (a *app) confirmQuit() bool {
-	return !a.quitting.Load() && time.Since(time.Unix(0, a.seen.Load())) < 3*time.Second && (a.unsaved.Load() || a.busy())
 }
 
 // tabView is a tab as the shell shows it.

@@ -1019,10 +1019,9 @@ func TestTabsPortGate(t *testing.T) {
 	<-held
 }
 
-// The shell's poll says whether a tab has unsaved edits, unless a newer
-// poll said otherwise first, and which ask to quit it took up and is
-// done with; a later poll without one keeps the last. A shell gone quiet
-// is heard whatever its numbering.
+// The shell's poll is heard as live whatever it says, and what it says
+// of the window's pending ask to quit, by number, is that ask's answer:
+// what it says of another, or with none pending, is nothing.
 func TestTabsPollReportsShell(t *testing.T) {
 	a := &app{host: "127.0.0.1:1", token: "synthetic-token"}
 	poll := func(query string) {
@@ -1034,22 +1033,33 @@ func TestTabsPollReportsShell(t *testing.T) {
 			t.Fatalf("tabs%s: %d", query, w.Code)
 		}
 	}
-	poll("?seq=5&unsaved=1&ask=2&done=1")
-	if !a.unsaved.Load() || a.answered.Load() != 2 || a.retired.Load() != 1 || !a.took(2, 0) || a.took(3, 0) {
-		t.Fatalf("unsaved %v, answered %d, retired %d", a.unsaved.Load(), a.answered.Load(), a.retired.Load())
+	poll("?canceled=1&clean=1")
+	if time.Since(time.Unix(0, a.seen.Load())) > time.Second || a.closing != (closeAsk{}) {
+		t.Fatalf("seen %d, closing %+v", a.seen.Load(), a.closing)
 	}
-	poll("?seq=4&ask=1")
-	poll("?seq=5")
-	if !a.unsaved.Load() || a.answered.Load() != 2 {
-		t.Fatalf("an older poll was heard: unsaved %v, answered %d", a.unsaved.Load(), a.answered.Load())
+	if id, fresh := a.askClose(time.Second); id != 1 || !fresh {
+		t.Fatalf("asked %d, fresh %v", id, fresh)
 	}
-	poll("?seq=6")
-	if a.unsaved.Load() || a.answered.Load() != 2 || a.retired.Load() != 1 {
-		t.Fatalf("unsaved %v, answered %d, retired %d", a.unsaved.Load(), a.answered.Load(), a.retired.Load())
+	if id, fresh := a.askClose(time.Second); id != 1 || fresh {
+		t.Fatalf("asked %d again, fresh %v", id, fresh)
 	}
-	a.seen.Store(time.Now().Add(-4 * time.Second).UnixNano())
-	poll("?seq=1&unsaved=1")
-	if !a.unsaved.Load() {
-		t.Fatal("a reloaded shell wasn't heard")
+	poll("?shown=2")
+	poll("?clean=0")
+	poll("?canceled=")
+	poll("")
+	if a.closing != (closeAsk{id: 1}) {
+		t.Fatalf("another ask's answer was heard: %+v", a.closing)
+	}
+	poll("?shown=1")
+	if a.closing.shown.IsZero() || a.closing.canceled || a.closing.clean {
+		t.Fatalf("shown not heard: %+v", a.closing)
+	}
+	poll("?canceled=1")
+	if !a.closing.canceled {
+		t.Fatalf("canceled not heard: %+v", a.closing)
+	}
+	poll("?clean=1")
+	if !a.closing.clean {
+		t.Fatalf("clean not heard: %+v", a.closing)
 	}
 }

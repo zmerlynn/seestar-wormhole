@@ -306,21 +306,62 @@ test('Quit and closing a tab ask first while its page has unsaved changes', asyn
   expect(app.child.exitCode).toBe(null);
 });
 
-test("the window's ask to quit is taken up once its confirmation shows, and Cancel is done with it", async ({ page, startApp }) => {
+// asked is what a poll for the tabs said of the window's ask to quit.
+const asked = (request) => [...new URL(request.url()).searchParams.keys()].join('&');
+
+test("the window's ask to quit is judged as the page is, an edit just made included, and its Cancel is heard though no word of it showing is", async ({ page, startApp }) => {
+  const app = await startApp({ 'config.json': lan() });
+  await openShell(page, app);
+  // Every word that the confirmation shows is lost; Cancel still gets
+  // through, and keeps saying so.
+  let aborted = 0, openWhenSaid = true;
+  const canceled = [];
+  await page.route(tabsAsk, async (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    if (q.get('shown') === '1') {
+      openWhenSaid &&= await page.locator('#k-confirm').evaluate((e) => e.open);
+      aborted++;
+      return route.abort();
+    }
+    if (q.get('canceled') === '1') canceled.push(q.toString());
+    return route.continue();
+  });
+  await frameOf(page, 1).locator('#lan-address').fill('127.0.0.1:1');
+  await page.evaluate(() => window.confirmQuit(1));
+  await expect(page.locator('#k-confirm')).toBeVisible();
+  await expect(page.locator('#k-cbody')).toHaveText('The telescope address has unsaved changes. Quitting discards them.');
+  await expect.poll(() => aborted).toBeGreaterThan(0);
+  expect(openWhenSaid).toBe(true);
+  await page.locator('#k-ccancel').click();
+  await expect(page.locator('#k-confirm')).toBeHidden();
+  await expect.poll(() => canceled.length, { timeout: 5000 }).toBeGreaterThan(1);
+  await expect(frameOf(page, 1).locator('#lan-address')).toHaveValue('127.0.0.1:1');
+  expect(app.child.exitCode).toBe(null);
+});
+
+test("with nothing to ask, the window's ask says so and shows nothing", async ({ page, startApp }) => {
+  const app = await startApp({ 'config.json': lan() });
+  await openShell(page, app);
+  const said = page.waitForRequest((r) => tabsAsk.test(r.url()) && asked(r) === 'clean');
+  await page.evaluate(() => window.confirmQuit(1));
+  expect(new URL((await said).url()).searchParams.get('clean')).toBe('1');
+  await expect(page.locator('#k-confirm')).toBeHidden();
+});
+
+test("a reloaded shell says nothing of the window's ask its confirmation showed", async ({ page, startApp }) => {
   const app = await startApp({ 'config.json': lan() });
   await openShell(page, app);
   await frameOf(page, 1).locator('#lan-address').fill('127.0.0.1:1');
-  await expect(frameOf(page, 1).locator('#lan-cancel')).toBeVisible();
-  let took;
-  const shown = new Promise((resolve) => (took = resolve));
-  await page.route(/\/api\/tabs\?.*[?&]ask=1(&|$)/, async (route) => {
-    took(await page.locator('#k-confirm').evaluate((e) => e.open));
-    await route.continue();
-  });
+  const shown = page.waitForRequest((r) => tabsAsk.test(r.url()) && asked(r) === 'shown');
   await page.evaluate(() => window.confirmQuit(1));
-  expect(await shown).toBe(true);
-  const done = page.waitForRequest((r) => /\/api\/tabs\?.*[?&]done=1(&|$)/.test(r.url()));
-  await page.locator('#k-ccancel').click();
-  await done;
-  expect(app.child.exitCode).toBe(null);
+  await shown;
+  const polls = [];
+  page.on('request', (r) => {
+    if (tabsAsk.test(r.url())) polls.push(asked(r));
+  });
+  await page.reload();
+  await expect(frameOf(page, 1).locator('#quit')).toBeEnabled();
+  await expect(page.locator('#k-confirm')).toBeHidden();
+  await expect.poll(() => polls.length, { timeout: 5000 }).toBeGreaterThan(2);
+  expect(polls.every((q) => q === '')).toBe(true);
 });

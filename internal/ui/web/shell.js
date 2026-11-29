@@ -259,20 +259,17 @@ async function poll() {
   await refresh();
   if (!ended) setTimeout(poll, 1000);
 }
-// Each ask says whether a tab has unsaved edits, so that the window's
-// close asks this page to confirm only then, or while a tab copies, and
-// numbered, so that an older ask arriving late doesn't undo a newer.
-// It says too which of the window's asks to quit this page took up,
-// asking, its confirmation showing, so that one it never shows doesn't
-// hold quitting up, and the last it is done with, done, canceled.
-let seq = 0, asking = 0, done = 0;
+// Each ask says what this page last said of the window's ask to quit,
+// closing, numbered by the app: said, clean, that nothing copies or is
+// unsaved, shown, that its confirmation shows, or canceled. The app
+// quits the window if the page says nothing of it soon, or stops saying
+// it shows, as a page reloaded since doesn't.
+let closing = 0, said = '';
 async function refresh() {
   const g = ++generation;
-  seq = Math.max(seq + 1, Date.now());
-  const query = ['seq=' + seq, tabs.some(t => unsavedOf(t.path).length) && 'unsaved=1', asking && 'ask=' + asking, done && 'done=' + done].filter(Boolean);
   let v;
   try {
-    v = await api('tabs?' + query.join('&'));
+    v = await api(closing && said ? 'tabs?' + said + '=' + closing : 'tabs');
   } catch (e) {
     if (!ended && g === generation) note(e.message || lostCopy);
     return null;
@@ -347,19 +344,22 @@ function newProfile() {
   $('a-name').focus();
 }
 // The confirmation: closing a tab that is copying or connected, or
-// quitting while any tab copies. go is what its button does.
-// The window's ask to quit, ask, is taken up once its confirmation shows.
+// quitting while any tab copies. go is what its button does. For the
+// window's ask to quit numbered id, the app hears it shows once it does.
 let confirmed = null;
-function confirmWith(title, body, button, go, ask) {
+function confirmWith(title, body, button, go, id) {
   text('k-ctitle', title);
   text('k-cbody', body);
   text('k-cgo', button);
   confirmed = go;
-  $('k-confirm').showModal();
-  if (ask) {
-    asking = Math.max(asking, ask);
-    refresh();
-  }
+  if (!$('k-confirm').open) $('k-confirm').showModal();
+  if (id) answer(id, 'shown');
+}
+// answer says what this page made of the window's ask to quit id.
+function answer(id, what) {
+  closing = id;
+  said = what;
+  refresh();
 }
 // askClose closes a tab, confirming first if its profile is copying, has
 // a run active or has unsaved edits. Closing the last tab quits the app.
@@ -404,19 +404,21 @@ async function closeTab(path) {
   apply(v);
 }
 // confirmQuit quits every tab, confirming once if any is copying or has
-// unsaved edits, named by tab when there are several. The window's close,
-// numbered ask, and each page's Quit come here.
-async function confirmQuit(ask) {
+// unsaved edits, named by tab when there are several, as they are now.
+// Each page's Quit comes here, and the window's close, its ask numbered
+// id, which the app quits once this page says there is nothing to ask.
+async function confirmQuit(id) {
   const v = await refresh(), open = v?.tabs || tabs;
   const copying = open.filter(t => t.copying).map(t => t.label);
   const unsaved = open.flatMap(t => unsavedOf(t.path, open.length > 1 ? t.label : ''));
   if (!copying.length && !unsaved.length) {
-    quit();
+    if (id) answer(id, 'clean');
+    else quit();
     return;
   }
   const says = copying.length ? [copying.join(' and ') + (copying.length > 1 ? ' are' : ' is') + ' copying.'] : [];
   const does = copying.length ? series(['stops copying and every connection', ...(unsaved.length ? ['discards the unsaved changes'] : [])]) : 'discards them';
-  confirmWith('Quit seestar-wormhole?', [...says, ...unsaved].join(' ') + ' Quitting ' + does + '.', 'Quit', quit, ask);
+  confirmWith('Quit seestar-wormhole?', [...says, ...unsaved].join(' ') + ' Quitting ' + does + '.', 'Quit', quit, id);
 }
 async function quit() {
   try {
@@ -433,10 +435,8 @@ function end() {
   note('');
   $('ended').hidden = false;
 }
-// The window's close asks confirmQuit by name; a page whose unsaved
-// edits change says so at once, so that a close just after is asked.
+// The window's close asks confirmQuit by name.
 window.confirmQuit = confirmQuit;
-window.unsavedChanged = () => refresh();
 $('add').addEventListener('click', openMenu);
 $('a-cancel').addEventListener('click', () => $('a-dialog').close());
 $('a-back').addEventListener('click', () => $('a-dialog').close());
@@ -449,22 +449,19 @@ $('a-dialog').addEventListener('close', () => {
   if (menuBack?.isConnected && document.activeElement === document.body) menuBack.focus();
   menuBack = null;
 });
-// Going on, the window's ask stays taken up: Quit ends it, or the page
-// goes quiet. Canceled, this page is done with it.
+// Going on, the page no longer says the window's ask shows: Quit quits,
+// or the app does as the page stops saying so. Canceled, closed by
+// Escape too, it says so until the window asks again.
 $('k-cgo').addEventListener('click', () => {
   const go = confirmed;
   confirmed = null;
-  asking = 0;
+  if (said === 'shown') said = '';
   $('k-confirm').close();
   go?.();
 });
 $('k-ccancel').addEventListener('click', () => $('k-confirm').close());
 $('k-confirm').addEventListener('close', () => {
-  if (confirmed && asking) {
-    done = Math.max(done, asking);
-    asking = 0;
-    refresh();
-  }
+  if (confirmed && said === 'shown') answer(closing, 'canceled');
   confirmed = null;
 });
 document.addEventListener('keydown', switchKey);

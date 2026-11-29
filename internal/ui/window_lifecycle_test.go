@@ -171,127 +171,54 @@ func TestNativeCanceledBeforeStarted(t *testing.T) {
 	})
 }
 
-// A close or a quit asks the shell to confirm only when it should, and
-// quits after all when the shell doesn't take the ask up: one that
-// crashed or navigated away after its last poll can't hold the app open.
-// One that takes it up isn't hurried while its confirmation shows.
-func TestNativeCloseAsksShell(t *testing.T) {
-	for _, trigger := range []string{"quit", "close"} {
-		for _, answers := range []bool{false, true} {
-			t.Run(trigger+"/"+strconv.FormatBool(answers), func(t *testing.T) {
-				ctx, release := context.WithCancel(t.Context())
-				defer release()
-				a := &app{}
-				a.seen.Store(time.Now().UnixNano())
-				a.unsaved.Store(true)
-				wait := 200 * time.Millisecond
-				shell := &windowShell{confirm: a.confirmQuit, took: func(ask int64) bool { return a.took(ask, wait) },
-					held: func(ctx context.Context, ask int64) bool { return a.held(ctx, ask, time.Minute) }}
-				ctx = context.WithValue(ctx, windowShellKey{}, shell)
-				requested := make(chan struct{}, 4)
-				var asked []string
-				runWindow(ctx, "synthetic", func() { requested <- struct{}{} }, nil, func(c windowCallbacks) windowActions {
-					return windowActions{exec: func(js string) {
-						asked = append(asked, js)
-						// The shell takes the ask up as it asks for the tabs.
-						if answers {
-							a.answered.Store(int64(len(asked)))
-						}
-					}, quit: func() {}, run: func() error {
-						switch trigger {
-						case "quit":
-							if c.shouldQuit() {
-								t.Fatal("quit didn't ask the shell")
-							}
-						case "close":
-							canceled := false
-							c.closing(func() { canceled = true })
-							if !canceled {
-								t.Fatal("close didn't ask the shell")
-							}
-						}
-						if len(asked) != 1 || asked[0] != "typeof confirmQuit === 'function' && confirmQuit(1)" {
-							t.Fatalf("asked %q", asked)
-						}
-						select {
-						case <-requested:
-							if answers {
-								t.Fatal("quit while the shell's confirmation shows")
-							}
-						case <-time.After(3 * wait):
-							if !answers {
-								t.Fatal("a shell that never took the ask up held quitting up")
-							}
-						}
-						return nil
-					}}
-				})
-			})
-		}
-	}
-}
-
-// A shell that polled lately asks first only while a tab copies or it
-// said a tab has unsaved edits; otherwise closing quits at once.
-func TestConfirmQuitNeedsSomethingToAsk(t *testing.T) {
-	a := &app{}
-	a.seen.Store(time.Now().UnixNano())
-	if a.confirmQuit() {
-		t.Fatal("an idle, saved app asks the shell")
-	}
-	a.unsaved.Store(true)
-	if !a.confirmQuit() {
-		t.Fatal("unsaved edits don't ask the shell")
-	}
-	a.seen.Store(time.Now().Add(-4 * time.Second).UnixNano())
-	if a.confirmQuit() {
-		t.Fatal("a shell that stopped polling is asked")
-	}
-}
-
 // nativeRun is a window whose shell asks for the tabs through the app's
-// handler, numbering its asks as the shell does.
+// handler.
 type nativeRun struct {
 	t         *testing.T
 	a         *app
 	c         windowCallbacks
-	seq       int
 	asked     chan int64
 	requested chan struct{}
 	trigger   string
 }
 
-// poll is the shell asking for the tabs, saying query, numbered seq, or
-// the next number.
-func (n *nativeRun) poll(query string, seq ...int) {
-	n.seq++
-	at := n.seq
-	if len(seq) > 0 {
-		at = seq[0]
-	}
-	r := httptest.NewRequest("GET", "http://127.0.0.1:1/api/tabs?seq="+strconv.Itoa(at)+query, nil)
+// poll is the shell asking for the tabs, saying query.
+func (n *nativeRun) poll(query string) {
+	r := httptest.NewRequest("GET", "http://127.0.0.1:1/api/tabs?"+query, nil)
 	r.Header.Set("X-Seestar-Token", n.a.token)
 	w := httptest.NewRecorder()
 	n.a.ServeHTTP(w, r)
 	if w.Code != 200 {
-		n.t.Fatalf("tabs %s: %d", query, w.Code)
+		n.t.Fatalf("tabs?%s: %d", query, w.Code)
 	}
 }
 
+// say is the shell saying what of the ask to quit id.
+func (n *nativeRun) say(what string, id int64) { n.poll(what + "=" + strconv.FormatInt(id, 10)) }
+
 // close closes the window by its trigger, and is the ask the shell was
-// asked, or 0 when the window quit at once.
+// asked; 0 when the window quit at once, and -1 when it did neither, as
+// for a close while one is asked.
 func (n *nativeRun) close() int64 {
 	switch n.trigger {
 	case "quit":
-		n.c.shouldQuit()
+		if n.c.shouldQuit() {
+			return 0
+		}
 	case "close":
-		n.c.closing(func() {})
+		canceled := false
+		n.c.closing(func() { canceled = true })
+		if !canceled {
+			n.t.Fatal("the close went on to Wails")
+		}
 	}
 	select {
-	case ask := <-n.asked:
-		return ask
+	case id := <-n.asked:
+		return id
 	case <-n.requested:
 		return 0
+	case <-time.After(100 * time.Millisecond):
+		return -1
 	}
 }
 
@@ -305,21 +232,29 @@ func (n *nativeRun) quits(wait time.Duration) bool {
 	}
 }
 
-// runNative runs check in a window, closed by shouldQuit and by closing,
-// whose shell is taken to have gone quiet after quiet without a poll.
-func runNative(t *testing.T, quiet time.Duration, check func(n *nativeRun)) {
+// Bounds of the runs: the shell's answer to an ask, and its saying its
+// confirmation shows.
+const nativeAnswer, nativeQuiet = 300 * time.Millisecond, 400 * time.Millisecond
+
+// runNative runs check in a window closed by shouldQuit and by closing,
+// whose shell polled last at polled.
+func runNative(t *testing.T, polled time.Time, check func(n *nativeRun)) {
 	for _, trigger := range []string{"quit", "close"} {
 		t.Run(trigger, func(t *testing.T) {
 			ctx, release := context.WithCancel(t.Context())
 			defer release()
-			n := &nativeRun{t: t, a: &app{host: "127.0.0.1:1", token: "synthetic-token"}, asked: make(chan int64, 4), requested: make(chan struct{}, 4), trigger: trigger}
-			shell := &windowShell{confirm: n.a.confirmQuit, took: func(ask int64) bool { return n.a.took(ask, 200*time.Millisecond) },
-				held: func(ctx context.Context, ask int64) bool { return n.a.held(ctx, ask, quiet) }}
+			n := &nativeRun{t: t, a: &app{host: "127.0.0.1:1", token: "synthetic-token", quit: make(chan struct{})}, asked: make(chan int64, 4), requested: make(chan struct{}, 4), trigger: trigger}
+			n.a.seen.Store(polled.UnixNano())
+			shell := &windowShell{ask: func() (int64, bool) { return n.a.askClose(3 * time.Second) },
+				settle: func(ctx context.Context, id int64) bool { return n.a.settleClose(ctx, id, nativeAnswer, nativeQuiet) }}
 			runWindow(context.WithValue(ctx, windowShellKey{}, shell), "synthetic", func() { n.requested <- struct{}{} }, nil, func(c windowCallbacks) windowActions {
 				n.c = c
 				return windowActions{quit: func() {}, exec: func(js string) {
-					ask, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(js, "typeof confirmQuit === 'function' && confirmQuit("), ")"), 10, 64)
-					n.asked <- ask
+					id, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(js, "typeof confirmQuit === 'function' && confirmQuit("), ")"), 10, 64)
+					if err != nil {
+						t.Errorf("asked %q", js)
+					}
+					n.asked <- id
 				}, run: func() error {
 					check(n)
 					return nil
@@ -329,76 +264,167 @@ func runNative(t *testing.T, quiet time.Duration, check func(n *nativeRun)) {
 	}
 }
 
-// A shell that took up the ask, its confirmation showing, then went quiet,
-// as one that crashed or was navigated away, or whose answer was lost
-// after the app had its ask, doesn't hold quitting up.
-func TestNativeShellQuietAfterAsk(t *testing.T) {
-	runNative(t, 300*time.Millisecond, func(n *nativeRun) {
-		n.poll("&unsaved=1")
-		ask := n.close()
-		if ask == 0 {
-			t.Fatal("unsaved edits quit without asking the shell")
+// A shell that hasn't asked for the tabs lately, as one that crashed or
+// was navigated away, isn't asked: the window quits at once.
+func TestNativeQuietShellQuits(t *testing.T) {
+	runNative(t, time.Now().Add(-4*time.Second), func(n *nativeRun) {
+		if id := n.close(); id != 0 {
+			t.Fatalf("a quiet shell was asked: %d", id)
 		}
-		n.poll("&unsaved=1&ask=" + strconv.FormatInt(ask, 10))
-		if n.quits(200 * time.Millisecond) {
-			t.Fatal("quit while the shell was live")
+	})
+}
+
+// A live shell is asked whatever it said before, so that it judges the
+// close as things are then, an edit just made included; with nothing to
+// ask, the window quits at once, with no confirmation.
+func TestNativeIdleCloseQuits(t *testing.T) {
+	runNative(t, time.Now(), func(n *nativeRun) {
+		n.poll("")
+		id := n.close()
+		if id != 1 {
+			t.Fatalf("a live shell wasn't asked: %d", id)
 		}
-		if !n.quits(2 * time.Second) {
-			t.Fatal("a shell gone quiet with its confirmation showing held quitting up")
+		n.say("clean", id)
+		if !n.quits(nativeAnswer / 2) {
+			t.Fatal("the shell said nothing is unsaved and the window didn't quit")
 		}
 	})
 }
 
 // A live shell may show its confirmation as long as the user likes;
-// canceled, it is done with the ask, and quiet then quits nothing.
+// canceled, the ask is done, a late word of it showing changes nothing,
+// and the next close is a new ask.
 func TestNativeLiveConfirmationHolds(t *testing.T) {
-	runNative(t, 300*time.Millisecond, func(n *nativeRun) {
-		n.poll("&unsaved=1")
-		ask := n.close()
-		if ask == 0 {
-			t.Fatal("unsaved edits quit without asking the shell")
-		}
-		took := "&unsaved=1&ask=" + strconv.FormatInt(ask, 10)
+	runNative(t, time.Now(), func(n *nativeRun) {
+		id := n.close()
 		for range 20 {
-			n.poll(took)
+			n.say("shown", id)
 			if n.quits(50 * time.Millisecond) {
 				t.Fatal("quit while the confirmation showed")
 			}
 		}
-		n.poll("&unsaved=1&done=" + strconv.FormatInt(ask, 10))
-		if n.quits(time.Second) {
+		n.say("canceled", id)
+		n.say("shown", id)
+		if n.quits(2 * nativeQuiet) {
+			t.Fatal("quit after the confirmation was canceled")
+		}
+		if next := n.close(); next != id+1 {
+			t.Fatalf("the close after Cancel asked %d", next)
+		}
+	})
+}
+
+// Cancel heard before, or instead of, the shell's word that its
+// confirmation shows retires the ask: it never quits.
+func TestNativeCancelBeforeShown(t *testing.T) {
+	runNative(t, time.Now(), func(n *nativeRun) {
+		id := n.close()
+		n.say("canceled", id)
+		if n.quits(2 * nativeAnswer) {
+			t.Fatal("quit after Cancel, its confirmation not yet heard to show")
+		}
+	})
+}
+
+// A shell that never answers, or that stops saying its confirmation
+// shows, as one that crashed, or was reloaded or replaced and polls on
+// with no confirmation, doesn't hold quitting up.
+func TestNativeShellGoneQuits(t *testing.T) {
+	runNative(t, time.Now(), func(n *nativeRun) {
+		n.close()
+		if !n.quits(2 * nativeAnswer) {
+			t.Fatal("a shell that never answered held quitting up")
+		}
+	})
+	runNative(t, time.Now(), func(n *nativeRun) {
+		n.say("shown", n.close())
+		if !n.quits(2 * nativeQuiet) {
+			t.Fatal("a shell gone quiet with its confirmation showing held quitting up")
+		}
+	})
+	runNative(t, time.Now(), func(n *nativeRun) {
+		n.say("shown", n.close())
+		for range 20 {
+			n.poll("")
+			if n.quits(50 * time.Millisecond) {
+				return
+			}
+		}
+		t.Fatal("a reloaded shell, polling with no confirmation, held quitting up")
+	})
+}
+
+// A close while one is asked is the same ask: the window neither asks
+// again nor quits, and the ask holds or quits as before.
+func TestNativeSecondCloseReusesAsk(t *testing.T) {
+	runNative(t, time.Now(), func(n *nativeRun) {
+		id := n.close()
+		n.say("shown", id)
+		if again := n.close(); again != -1 {
+			t.Fatalf("a second close asked %d", again)
+		}
+		n.say("shown", id)
+		n.say("canceled", id)
+		if n.quits(2 * nativeQuiet) {
 			t.Fatal("quit after the confirmation was canceled")
 		}
 	})
-}
-
-// An older ask for the tabs that arrives after a newer one doesn't undo
-// what the newer said: the still unsaved edits are asked about.
-func TestNativeOldPollKeepsUnsaved(t *testing.T) {
-	runNative(t, time.Minute, func(n *nativeRun) {
-		n.poll("&unsaved=1", 2)
-		n.poll("", 1)
-		if n.close() == 0 {
-			t.Fatal("an older clean ask undid the unsaved edits")
+	// The shell, its confirmation showing, crashed: the second close
+	// waits on the first ask, which quits.
+	runNative(t, time.Now(), func(n *nativeRun) {
+		n.say("shown", n.close())
+		if again := n.close(); again != -1 {
+			t.Fatalf("a second close asked %d", again)
+		}
+		if !n.quits(2 * nativeQuiet) {
+			t.Fatal("a second close after the shell crashed didn't quit")
 		}
 	})
 }
 
-// An edit just before the close, which the shell says at once, is asked
-// about; with nothing to ask, the window quits at once.
-func TestNativeEditThenClose(t *testing.T) {
-	runNative(t, time.Minute, func(n *nativeRun) {
-		n.poll("")
-		n.poll("&unsaved=1")
-		if n.close() == 0 {
-			t.Fatal("an edit just before the close wasn't asked about")
+// What the shell said of an earlier ask, arriving late, doesn't answer
+// the pending one: not clean, not shown.
+func TestNativeOldAnswerIgnored(t *testing.T) {
+	runNative(t, time.Now(), func(n *nativeRun) {
+		old := n.close()
+		n.say("canceled", old)
+		n.quits(2 * nativeAnswer)
+		id := n.close()
+		if id != old+1 {
+			t.Fatalf("asked %d after %d", id, old)
+		}
+		n.say("clean", old)
+		if n.quits(nativeAnswer / 2) {
+			t.Fatal("an earlier ask's clean answer quit")
+		}
+		n.say("canceled", id)
+		n.say("shown", old)
+		if n.quits(2 * nativeAnswer) {
+			t.Fatal("quit after Cancel")
 		}
 	})
-	runNative(t, time.Minute, func(n *nativeRun) {
-		n.poll("&unsaved=1")
-		n.poll("")
-		if n.close() != 0 {
-			t.Fatal("a saved, idle app asked the shell")
+	runNative(t, time.Now(), func(n *nativeRun) {
+		old := n.close()
+		n.say("canceled", old)
+		n.quits(2 * nativeAnswer)
+		n.close()
+		for range 10 {
+			n.say("shown", old)
+		}
+		if !n.quits(2 * nativeAnswer) {
+			t.Fatal("an earlier ask's confirmation held the new one")
+		}
+	})
+}
+
+// Quitting retires the ask: the app quits by its own path, and the ask
+// asks no quit of the window.
+func TestNativeQuitRetiresAsk(t *testing.T) {
+	runNative(t, time.Now(), func(n *nativeRun) {
+		n.say("shown", n.close())
+		n.a.requestQuit()
+		if n.quits(2 * nativeQuiet) {
+			t.Fatal("the ask quit the window after the app quit")
 		}
 	})
 }
