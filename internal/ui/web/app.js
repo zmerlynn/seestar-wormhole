@@ -1804,17 +1804,22 @@ function copyDirty() {
     !sameLines(patternLines($('f-ex').value), s.excludes) || !sameLines(patternLines($('f-in').value), s.includes) ||
     v.skip_built_in !== s.skip_built_in || v.start_copying !== s.start_copying || v.once !== !!s.once;
 }
+// on445 is an address as the app takes it, on 445 without a port.
+function on445(address) {
+  const port = address.startsWith('[') ? (address.endsWith(']') ? ':445' : '') : address.includes(':') ? '' : ':445';
+  const bare = !address.startsWith('[') && address.indexOf(':') !== address.lastIndexOf(':');
+  return bare ? '[' + address + ']:445' : address + port;
+}
 // lanDirty is whether the address typed on this network isn't the saved
 // one: the one its last Test reached, which Save saves, or else the
-// address as typed, on 445 without a port.
+// address as typed. Either may be without a port, a saved one as a
+// person wrote it in the settings file.
 function lanDirty() {
   if (!state?.settings) return false;
-  const typed = $('lan-address').value.trim(), saved = state.settings.lan_address || '';
+  const typed = $('lan-address').value.trim(), saved = (state.settings.lan_address || '').trim();
   if (!typed || !saved) return typed !== saved;
-  if (lanReach?.ok && lanReach.typed === typed) return !sameEndpoint(lanReach.address, saved);
-  const port = typed.startsWith('[') ? (typed.endsWith(']') ? ':445' : '') : typed.includes(':') ? '' : ':445';
-  const bare = !typed.startsWith('[') && typed.indexOf(':') !== typed.lastIndexOf(':');
-  return !sameEndpoint(bare ? '[' + typed + ']:445' : typed + port, saved);
+  if (lanReach?.ok && lanReach.typed === typed) return !sameEndpoint(lanReach.address, on445(saved));
+  return !sameEndpoint(on445(typed), on445(saved));
 }
 // copyHeld and lanHeld: the actions that use the saved Copy settings, or
 // the saved address, wait for a Save or Cancel, and for a Save under way.

@@ -925,6 +925,22 @@ async function checkUnsaved(st) {
   lanReach = {typed: '192.0.2.20', address, ok: true};
   copyAssert(!lanDirty(), 'a Test reaching the saved address is unsaved');
   lanReach = null;
+  // A saved address may be without a port too, as a person wrote it in
+  // the settings file, and is shown as it was saved.
+  for (const saved of ['192.0.2.20', '[2001:db8::20]', '2001:db8::20']) {
+    state.settings.lan_address = saved;
+    $('lan-address').value = saved;
+    copyAssert(!lanDirty(), 'the saved ' + JSON.stringify(saved) + ' is unsaved');
+  }
+  state.settings.lan_address = '192.0.2.20';
+  for (const typed of ['192.0.2.20:445', '192.0.2.20']) {
+    $('lan-address').value = typed;
+    copyAssert(!lanDirty(), JSON.stringify(typed) + ' is unsaved against a saved address without a port');
+  }
+  $('lan-address').value = '192.0.2.20:4445';
+  copyAssert(lanDirty(), 'another port is saved against a saved address without a port');
+  state.settings.lan_address = address;
+  $('lan-address').value = address;
   $('lan-address').value = '192.0.2.21';
   $('lan-address').dispatchEvent({type: 'input'});
   lanResult('Picked Seestar at 192.0.2.21. Test or Save to use it.');
