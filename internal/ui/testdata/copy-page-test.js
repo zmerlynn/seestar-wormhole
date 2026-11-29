@@ -1008,6 +1008,14 @@ async function checkUnsavedHolds(st) {
   calls = [];
   await pressAll();
   copyAssert(asked().every(a => a === 'delete:find'), 'unsaved Copy settings let Copy ask ' + JSON.stringify(asked()));
+  // Settings saved elsewhere fill a closed form, which stays saved.
+  fresh();
+  copyRender({...st.after, settings: {...st.after.settings, excludes: ['external-change']}});
+  unsavedGuard();
+  copyAssert(!copyFormOpen && $('f-ex').value === 'external-change' && !copyDirty() && !$('c-pbtn').disabled, 'settings saved elsewhere left a closed form unsaved');
+  openCopyForm($('s-change'));
+  $('f-in').value = 'different';
+  unsavedGuard();
   // A refused Save keeps them unsaved.
   api = record(async action => {
     if (action === 'settings') throw {fields: {includes: 'Refused.'}};
@@ -1049,8 +1057,11 @@ async function checkUnsavedHolds(st) {
   $('f-in').value = 'only this';
   unsavedGuard();
   calls = [];
+  // Asked while its button shows as on, say from a stale render.
+  $('s-adopt').disabled = false;
   await copyAdopt();
   copyAssert(!calls.length && copyFormOpen && $('f-in').value === 'only this' && copyDirty(), 'taking the folder asked ' + JSON.stringify(asked()) + ' or hid the form');
+  unsavedGuard();
   copyAssert($('s-adopt').disabled && !$('s-wait').hidden && $('s-wait').textContent === 'Save or cancel your changes to Copy settings first.' && $('s-adopt').getAttribute('aria-describedby') === 's-wait', 'taking the folder does not say it waits');
 
   // A held action with focus passes it to its note; one without keeps
