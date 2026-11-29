@@ -339,7 +339,9 @@ then:
   [built-in patterns](reference/selection-and-history.md#built-in-patterns).
 - **Start copying when the app opens**, off by default. Through Telescope
   Network, copying then starts once the connection is ready; pressing
-  **Start copying** before then takes its place. With the check for new
+  **Start copying** before then takes its place. While it waits, Copy says
+  **Copying starts once the connection is ready.** and the settings are
+  locked until you press **Stop copying**. With the check for new
   files off, it copies once each time the app opens.
 
 While copying is off, **Preview** shows what **Start copying** would do, from
