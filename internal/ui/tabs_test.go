@@ -1018,3 +1018,27 @@ func TestTabsPortGate(t *testing.T) {
 	release()
 	<-held
 }
+
+// The shell's poll says whether a tab has unsaved edits, and which ask to
+// quit it takes up; a later poll without one keeps the last.
+func TestTabsPollReportsShell(t *testing.T) {
+	a := &app{host: "127.0.0.1:1", token: "synthetic-token"}
+	poll := func(query string) {
+		r := httptest.NewRequest("GET", "http://127.0.0.1:1/api/tabs"+query, nil)
+		r.Header.Set("X-Seestar-Token", a.token)
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("tabs%s: %d", query, w.Code)
+		}
+	}
+	poll("?unsaved=1&ask=2")
+	if !a.unsaved.Load() || a.answered.Load() != 2 || !a.took(2, 0) || a.took(3, 0) {
+		t.Fatalf("unsaved %v, answered %d", a.unsaved.Load(), a.answered.Load())
+	}
+	poll("?ask=1")
+	poll("")
+	if a.unsaved.Load() || a.answered.Load() != 2 {
+		t.Fatalf("unsaved %v, answered %d", a.unsaved.Load(), a.answered.Load())
+	}
+}

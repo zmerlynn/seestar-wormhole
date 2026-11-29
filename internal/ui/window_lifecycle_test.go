@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -166,4 +167,81 @@ func TestNativeCanceledBeforeStarted(t *testing.T) {
 			return nil
 		}}
 	})
+}
+
+// A close or a quit asks the shell to confirm only when it should, and
+// quits after all when the shell doesn't take the ask up: one that
+// crashed or navigated away after its last poll can't hold the app open.
+// One that takes it up isn't hurried while its confirmation shows.
+func TestNativeCloseAsksShell(t *testing.T) {
+	for _, trigger := range []string{"quit", "close"} {
+		for _, answers := range []bool{false, true} {
+			t.Run(trigger+"/"+strconv.FormatBool(answers), func(t *testing.T) {
+				ctx, release := context.WithCancel(t.Context())
+				defer release()
+				a := &app{}
+				a.seen.Store(time.Now().UnixNano())
+				a.unsaved.Store(true)
+				wait := 200 * time.Millisecond
+				shell := &windowShell{confirm: a.confirmQuit, took: func(ask int64) bool { return a.took(ask, wait) }}
+				ctx = context.WithValue(ctx, windowShellKey{}, shell)
+				requested := make(chan struct{}, 4)
+				var asked []string
+				runWindow(ctx, "synthetic", func() { requested <- struct{}{} }, nil, func(c windowCallbacks) windowActions {
+					return windowActions{exec: func(js string) {
+						asked = append(asked, js)
+						// The shell takes the ask up as it asks for the tabs.
+						if answers {
+							a.answered.Store(int64(len(asked)))
+						}
+					}, quit: func() {}, run: func() error {
+						switch trigger {
+						case "quit":
+							if c.shouldQuit() {
+								t.Fatal("quit didn't ask the shell")
+							}
+						case "close":
+							canceled := false
+							c.closing(func() { canceled = true })
+							if !canceled {
+								t.Fatal("close didn't ask the shell")
+							}
+						}
+						if len(asked) != 1 || asked[0] != "typeof confirmQuit === 'function' && confirmQuit(1)" {
+							t.Fatalf("asked %q", asked)
+						}
+						select {
+						case <-requested:
+							if answers {
+								t.Fatal("quit while the shell's confirmation shows")
+							}
+						case <-time.After(3 * wait):
+							if !answers {
+								t.Fatal("a shell that never took the ask up held quitting up")
+							}
+						}
+						return nil
+					}}
+				})
+			})
+		}
+	}
+}
+
+// A shell that polled lately asks first only while a tab copies or it
+// said a tab has unsaved edits; otherwise closing quits at once.
+func TestConfirmQuitNeedsSomethingToAsk(t *testing.T) {
+	a := &app{}
+	a.seen.Store(time.Now().UnixNano())
+	if a.confirmQuit() {
+		t.Fatal("an idle, saved app asks the shell")
+	}
+	a.unsaved.Store(true)
+	if !a.confirmQuit() {
+		t.Fatal("unsaved edits don't ask the shell")
+	}
+	a.seen.Store(time.Now().Add(-4 * time.Second).UnixNano())
+	if a.confirmQuit() {
+		t.Fatal("a shell that stopped polling is asked")
+	}
 }

@@ -259,11 +259,16 @@ async function poll() {
   await refresh();
   if (!ended) setTimeout(poll, 1000);
 }
-async function refresh() {
+// Each ask says whether a tab has unsaved edits, so that the window's
+// close asks this page to confirm only then, or while a tab copies, and
+// which of the window's asks to quit, ask, this page is taking up, so
+// that one it never takes up doesn't hold quitting up.
+async function refresh(ask) {
   const g = ++generation;
+  const query = [tabs.some(t => unsavedOf(t.path).length) && 'unsaved=1', ask && 'ask=' + ask].filter(Boolean);
   let v;
   try {
-    v = await api('tabs');
+    v = await api('tabs' + (query.length ? '?' + query.join('&') : ''));
   } catch (e) {
     if (!ended && g === generation) note(e.message || lostCopy);
     return null;
@@ -390,10 +395,10 @@ async function closeTab(path) {
   apply(v);
 }
 // confirmQuit quits every tab, confirming once if any is copying or has
-// unsaved edits, named by tab when there are several. The window's close
-// and each page's Quit come here.
-async function confirmQuit() {
-  const v = await refresh(), open = v?.tabs || tabs;
+// unsaved edits, named by tab when there are several. The window's close,
+// numbered ask, and each page's Quit come here.
+async function confirmQuit(ask) {
+  const v = await refresh(ask), open = v?.tabs || tabs;
   const copying = open.filter(t => t.copying).map(t => t.label);
   const unsaved = open.flatMap(t => unsavedOf(t.path, open.length > 1 ? t.label : ''));
   if (!copying.length && !unsaved.length) {

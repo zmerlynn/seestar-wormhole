@@ -74,8 +74,12 @@ type app struct {
 	activate func()
 	// seen is when the shell last asked for the tabs, in Unix
 	// nanoseconds: an activation reloads the window only when it isn't
-	// live.
-	seen atomic.Int64
+	// live. unsaved is whether that ask said a tab has unsaved edits,
+	// which only its page sees; answered is the last ask to quit the
+	// shell took up.
+	seen     atomic.Int64
+	unsaved  atomic.Bool
+	answered atomic.Int64
 }
 
 // tab is an open profile: its folder, held by its ui.lock, and the
@@ -425,13 +429,34 @@ func (a *app) holder(self *tab, bind string, port uint16) (proxy.Holder, bool) {
 	return proxy.Holder{}, false
 }
 
+// busy is whether any tab is copying.
+func (a *app) busy() bool {
+	for _, t := range a.open() {
+		if t.server.copy != nil && t.server.copy.Busy() {
+			return true
+		}
+	}
+	return false
+}
+
 // live is whether the shell asked for the tabs since mark, waiting up to
 // wait for it to: a shell that is showing asks every second, and at once
 // when its window is shown.
 func (a *app) live(mark time.Time, wait time.Duration) bool {
+	return holdsWithin(wait, func() bool { return a.seen.Load() >= mark.UnixNano() })
+}
+
+// took is whether the shell took up the ask to quit numbered ask, waiting
+// up to wait for it to: it says so as it asks for the tabs.
+func (a *app) took(ask int64, wait time.Duration) bool {
+	return holdsWithin(wait, func() bool { return a.answered.Load() >= ask })
+}
+
+// holdsWithin is whether done holds, waiting up to wait for it to.
+func holdsWithin(wait time.Duration, done func() bool) bool {
 	deadline := time.Now().Add(wait)
 	for {
-		if a.seen.Load() >= mark.UnixNano() {
+		if done() {
 			return true
 		}
 		if time.Now().After(deadline) {
@@ -441,12 +466,12 @@ func (a *app) live(mark time.Time, wait time.Duration) bool {
 	}
 }
 
-// confirmQuit is whether quitting asks the shell first: the shell asked
-// for the tabs lately, and knows whether any tab is copying or has
-// unsaved edits, which only its pages see. A shell that doesn't answer
-// never holds quitting up.
+// confirmQuit is whether quitting asks the shell first: some tab is
+// copying, or the shell said a tab has unsaved edits, and the shell asked
+// for the tabs lately. A shell that doesn't take the ask up never holds
+// quitting up.
 func (a *app) confirmQuit() bool {
-	return !a.quitting.Load() && time.Since(time.Unix(0, a.seen.Load())) < 3*time.Second
+	return !a.quitting.Load() && time.Since(time.Unix(0, a.seen.Load())) < 3*time.Second && (a.unsaved.Load() || a.busy())
 }
 
 // tabView is a tab as the shell shows it.
@@ -566,6 +591,14 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.URL.Path == "/api/tabs" {
+			// The shell says whether a tab has unsaved edits, and which
+			// ask to quit, if any, it is taking up.
+			q := r.URL.Query()
+			a.unsaved.Store(q.Has("unsaved"))
+			if ask, err := strconv.ParseInt(q.Get("ask"), 10, 64); err == nil {
+				for old := a.answered.Load(); ask > old && !a.answered.CompareAndSwap(old, ask); old = a.answered.Load() {
+				}
+			}
 			a.seen.Store(time.Now().UnixNano())
 			localhttp.Respond(w, http.StatusOK, a.tabsView())
 			return
