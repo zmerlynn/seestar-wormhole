@@ -397,8 +397,17 @@ func TestMountStopEndsTheWaitToStart(t *testing.T) {
 		input := `{"folder":` + quote(set.Folder) + `,"interval":"5","files_at_once":"2","excludes":[],"includes":[],"skip_built_in":true,"start_copying":true}`
 		m.Start()
 		synctest.Wait()
-		if !waiting() {
+		if !waiting() || !m.Waiting() {
 			t.Fatal("the status doesn't say copying waits to start")
+		}
+		// The wait locks a change of route as copying on does.
+		committed := 0
+		commit := func() error { committed++; return nil }
+		if err := m.Change(func() bool { return true }, commit); !errors.Is(err, ErrBusy) || committed != 0 {
+			t.Errorf("a move while waiting = %v, committed %d", err, committed)
+		}
+		if err := m.Change(func() bool { return false }, commit); err != nil || committed != 1 {
+			t.Errorf("a change that moves nothing while waiting = %v, committed %d", err, committed)
 		}
 		if w := serve("POST", "/copy/api/settings", input); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Stop copying to change settings.") {
 			t.Errorf("Save while waiting = %d %s, want the lock", w.Code, w.Body.String())
@@ -406,8 +415,11 @@ func TestMountStopEndsTheWaitToStart(t *testing.T) {
 		if w := serve("POST", "/copy/api/copy", `{"action":"stop"}`); w.Code != http.StatusOK {
 			t.Fatalf("stop = %d %s", w.Code, w.Body.String())
 		}
-		if waiting() {
+		if waiting() || m.Waiting() {
 			t.Error("the status still says copying waits after Stop")
+		}
+		if err := m.Change(func() bool { return true }, commit); err != nil || committed != 2 {
+			t.Errorf("a move after Stop = %v, committed %d", err, committed)
 		}
 		if w := serve("POST", "/copy/api/settings", input); w.Code != http.StatusOK {
 			t.Errorf("Save after Stop = %d %s", w.Code, w.Body.String())

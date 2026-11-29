@@ -124,7 +124,7 @@ only the telescope's files, for Copy, Browse and Free up space.
   This route doesn't start the proxy or use your account.
 
 You can't change the choice while a connection is running or while copying or
-deleting is running; stop it first. **Connect** saves the Telescope Network route, so
+deleting is running, or copying waits to start; stop it first. **Connect** saves the Telescope Network route, so
 it is refused too while copying or deleting runs on this network.
 
 ## Setting up

@@ -242,15 +242,16 @@ func (s *server) startWhenReady(ctx context.Context, every time.Duration) {
 var errMoved = errors.New("the connection to the telescope changed; preview again")
 
 // ErrBusy refuses a change of route while copying or Free up space is
-// running.
+// running, or copying waits to start as the app opens.
 var ErrBusy = errors.New("copying or Free up space is running")
 
 // Change commits a change of where the telescope is, or of the connection
 // that reaches it: commit runs while no copying, preview or Free up space
 // can start. It is refused with ErrBusy, without calling commit, while a
 // pass of copying, a preview, or a Free up space check or delete runs, and
-// also while copying is on if moves reports that the change takes the
-// copier to another route or address, and with ErrClaim, also without
+// also while copying is on, or waits to start as the app opens, if moves
+// reports that the change takes the copier to another route or address,
+// and with ErrClaim, also without
 // calling commit, when the telescope saved before couldn't keep Folder as
 // its own. Once commit has run, even if it
 // failed partway, the copy and Free up space previews go back to Start and
@@ -260,7 +261,7 @@ func (m *Mount) Change(moves func() bool, commit func() error) error {
 	s := m.s
 	s.admit.Lock()
 	defer s.admit.Unlock()
-	if s.copy.passing() || s.preview.running() || s.free.running() || moves() && s.copy.on() {
+	if s.copy.passing() || s.preview.running() || s.free.running() || moves() && (s.copy.on() || m.Waiting()) {
 		return ErrBusy
 	}
 	// The telescope saved before keeps Folder: a change may make another
@@ -294,6 +295,14 @@ func (m *Mount) ServeHTTP(w http.ResponseWriter, r *http.Request) { m.s.ServeHTT
 // checking or deleting, which a change of where the telescope is must
 // wait for.
 func (m *Mount) Busy() bool { return m.s.copy.on() || m.s.preview.running() || m.s.free.running() }
+
+// Waiting reports whether copying waits to start as the app opens, which
+// locks what copying on does until Stop.
+func (m *Mount) Waiting() bool {
+	m.s.mu.Lock()
+	defer m.s.mu.Unlock()
+	return m.s.waiting
+}
 
 // Quit closes Browse's session, then stops starting copying, copying, the
 // preview and Free up space and waits for them. Later calls do nothing.
