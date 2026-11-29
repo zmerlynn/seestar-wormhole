@@ -1018,6 +1018,7 @@ async function checkUnsavedHolds(st) {
   $('f-in').value = 'told';
   $('f-in').dispatchEvent({type: 'input'});
   unsavedGuard();
+  unsavedGuard();
   copyAssert(told === 1, 'an edit told the shell ' + told + ' times');
   $('lan-address').value = '192.0.2.21';
   $('lan-address').dispatchEvent({type: 'input'});
