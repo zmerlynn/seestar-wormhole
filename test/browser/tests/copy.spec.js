@@ -800,6 +800,26 @@ test('Quit asks first while a form has unsaved changes', async ({ page, startApp
   expect(await app.exited).toBe(0);
 });
 
+test('copying that waits to start as the app opens shows Stop copying, and locks the address and route until it is pressed', async ({ page, startApp }) => {
+  const app = await startApp(copying(true, ''));
+  await openCopy(page, app.url);
+  await expect(title(page)).toHaveText('Copying starts once the connection is ready.');
+  await expect(button(page, 'Stop copying')).toBeVisible();
+  await expect(button(page, 'Start copying')).toBeHidden();
+  await tab(page, 'Connection').click();
+  await expect(page.locator('#lan-address')).toBeDisabled();
+  await expect(page.locator('#route-account')).toBeDisabled();
+  await expect(page.locator('#route-help')).toBeVisible();
+  await tab(page, 'Copy').click();
+  await button(page, 'Stop copying').click();
+  await expect(title(page)).toHaveText(off);
+  await expect(button(page, 'Start copying')).toBeVisible();
+  await expect(button(page, 'Stop copying')).toBeHidden();
+  await tab(page, 'Connection').click();
+  await expect(page.locator('#lan-address')).toBeEnabled();
+  await expect(page.locator('#route-account')).toBeEnabled();
+});
+
 test('copying that waits to start as the app opens locks the settings until Stop, and nothing is copied after', async ({ page, startApp }) => {
   // With no address saved, the start waits for one.
   const app = await startApp(copying(true, ''));

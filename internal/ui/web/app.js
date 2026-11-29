@@ -1346,6 +1346,12 @@ function renderCopy(v) {
     listItems('c-files', v.failed || [], pathItem);
   }
   for (const [id, states] of Object.entries(copyShows)) $(id).hidden = !states.includes(st);
+  // Copying that waits to start as the app opens shows Stop copying in
+  // place of Start copying, as copying on does.
+  if (v.waiting) {
+    $('c-start').hidden = true;
+    $('c-stop').hidden = false;
+  }
   if (!copyShows['c-start'].includes(st)) copyNext = false;
   $('c-next').hidden = !copyNext;
   // A stage change is announced; ticks within a stage are not.

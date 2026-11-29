@@ -1037,6 +1037,18 @@ async function checkUnsavedHolds(st) {
   copyRender(st.after);
   lostLine();
   copyAssert(!$('f-set').disabled && $('s-locked').hidden && copyDirty() && $('f-in').value === 'while waiting', 'the end of the wait left the form locked or lost its edits');
+  // Closed, the form's notice is hidden; Stop copying shows in place of
+  // Start copying, as when copying is on.
+  fresh();
+  copyRender({...st.after, copy: {...st.after.copy, waiting: true, title: 'Copying starts once the connection is ready.'}});
+  lostLine();
+  copyAssert(!copyFormOpen && !$('c-stop').hidden && $('c-start').hidden && !$('c-stop').disabled, 'the wait to start has no Stop copying');
+  calls = [];
+  $('c-stop').dispatchEvent({type: 'click', currentTarget: $('c-stop')});
+  await settle();
+  copyAssert(JSON.stringify(asked()) === '["copy:stop"]', 'Stop copying while waiting asked ' + JSON.stringify(asked()));
+  copyRender(st.after);
+  copyAssert($('c-stop').hidden && !$('c-start').hidden, 'Stop copying stayed after the wait');
   // Settings saved elsewhere fill a closed form, which stays saved.
   fresh();
   copyRender({...st.after, settings: {...st.after.settings, excludes: ['external-change']}});

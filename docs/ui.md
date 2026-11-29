@@ -338,11 +338,12 @@ then:
 - **Skip the telescope's logs, scratch and system files**, on by default: the
   [built-in patterns](reference/selection-and-history.md#built-in-patterns).
 - **Start copying when the app opens**, off by default. Through Telescope
-  Network, copying then starts once the connection is ready; pressing
-  **Start copying** before then takes its place. While it waits, Copy says
-  **Copying starts once the connection is ready.** and the settings are
-  locked until you press **Stop copying**. With the check for new
-  files off, it copies once each time the app opens.
+  Network, copying then starts once the connection is ready. While it
+  waits, Copy says **Copying starts once the connection is ready.** and
+  shows **Stop copying**, and what copying locks stays locked until you
+  press it: the settings, and on the Connection tab the choice of route
+  and the telescope's address. With the check for new files off, it
+  copies once each time the app opens.
 
 While copying is off, **Preview** shows what **Start copying** would do, from
 one [dry run](reference/files-cli.md#dry-run) with the saved settings: how many
