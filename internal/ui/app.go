@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -74,8 +75,13 @@ type app struct {
 	activate func()
 	// seen is when the shell last asked for the tabs, in Unix
 	// nanoseconds: an activation reloads the window only when it isn't
-	// live.
+	// live, and a close quits at once.
 	seen atomic.Int64
+	// closing is the window's pending ask to quit, as the shell answered
+	// it so far, under closes; closeIDs numbers the asks.
+	closes   sync.Mutex
+	closing  closeAsk
+	closeIDs int64
 }
 
 // tab is an open profile: its folder, held by its ui.lock, and the
@@ -425,16 +431,6 @@ func (a *app) holder(self *tab, bind string, port uint16) (proxy.Holder, bool) {
 	return proxy.Holder{}, false
 }
 
-// busy is whether any tab is copying.
-func (a *app) busy() bool {
-	for _, t := range a.open() {
-		if t.server.copy != nil && t.server.copy.Busy() {
-			return true
-		}
-	}
-	return false
-}
-
 // live is whether the shell asked for the tabs since mark, waiting up to
 // wait for it to: a shell that is showing asks every second, and at once
 // when its window is shown.
@@ -451,11 +447,111 @@ func (a *app) live(mark time.Time, wait time.Duration) bool {
 	}
 }
 
-// confirmQuit is whether quitting asks the shell to confirm first: some
-// tab is copying and the shell asked for the tabs lately. A shell that
-// doesn't answer never holds quitting up.
-func (a *app) confirmQuit() bool {
-	return !a.quitting.Load() && a.busy() && time.Since(time.Unix(0, a.seen.Load())) < 3*time.Second
+// closeAsk is an ask to quit the window made of the shell, numbered id,
+// and what the shell said of it as it asked for the tabs: clean, that
+// nothing is copying or unsaved; shown, when it last said its
+// confirmation shows.
+type closeAsk struct {
+	id    int64
+	shown time.Time
+	clean bool
+}
+
+// askClose is the ask to quit for a close of the window: the one
+// pending, again, or a new one, fresh, the shell to be asked; none, 0,
+// when the shell hasn't asked for the tabs within quiet, as one that
+// crashed or was navigated away, or the app is quitting, and the window
+// quits at once.
+func (a *app) askClose(quiet time.Duration) (id int64, fresh bool) {
+	a.closes.Lock()
+	defer a.closes.Unlock()
+	if a.closing.id != 0 {
+		return a.closing.id, false
+	}
+	if a.quitting.Load() || time.Since(time.Unix(0, a.seen.Load())) >= quiet {
+		return 0, false
+	}
+	a.closeIDs++
+	a.closing = closeAsk{id: a.closeIDs}
+	return a.closing.id, true
+}
+
+// settleClose waits until the shell is done with the ask to quit id, and
+// is whether the window quits: it does once the shell says nothing is
+// copying or unsaved, or doesn't say within answer that it is or that
+// its confirmation shows, or stops saying it shows for quiet, as one
+// reloaded, crashed or navigated away does. A live confirmation holds as
+// long as the user likes. Canceled, the ask is already done, and it
+// doesn't; quitting or ctx ending, it doesn't, and the ask is done.
+func (a *app) settleClose(ctx context.Context, id int64, answer, quiet time.Duration) bool {
+	asked := time.Now()
+	for {
+		a.closes.Lock()
+		c := a.closing
+		a.closes.Unlock()
+		switch {
+		case ctx.Err() != nil || a.quitting.Load() || c.id != id:
+			a.closes.Lock()
+			if a.closing.id == id {
+				a.closing = closeAsk{}
+			}
+			a.closes.Unlock()
+			return false
+		case c.clean, c.shown.IsZero() && time.Since(asked) >= answer, !c.shown.IsZero() && time.Since(c.shown) >= quiet:
+			return true
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// judged waits up to wait for the shell to judge the ask to quit id, and
+// is whether it said that nothing is copying or unsaved: not once it
+// says its confirmation shows, or the ask is done or the app quitting.
+func (a *app) judged(id int64, wait time.Duration) bool {
+	for end := time.Now().Add(wait); ; {
+		a.closes.Lock()
+		c := a.closing
+		a.closes.Unlock()
+		switch {
+		case c.id == id && c.clean:
+			return true
+		case c.id != id || !c.shown.IsZero() || a.quitting.Load() || !time.Now().Before(end):
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// judgeWait is bound for a fresh ask to quit, and none for one already asked.
+func judgeWait(fresh bool, bound time.Duration) time.Duration {
+	if fresh {
+		return bound
+	}
+	return 0
+}
+
+// report takes what the shell said of the pending ask to quit as it asked
+// for the tabs; what it says of any other, as an old request arriving
+// late, or nothing, as a page reloaded since, changes nothing. Canceled,
+// the ask is no longer pending, so a close just after is a new one.
+func (a *app) report(q url.Values) {
+	a.seen.Store(time.Now().UnixNano())
+	a.closes.Lock()
+	defer a.closes.Unlock()
+	if a.closing.id == 0 {
+		return
+	}
+	switch strconv.FormatInt(a.closing.id, 10) {
+	case q.Get("canceled"):
+		a.closing = closeAsk{}
+	case q.Get("shown"):
+		a.closing.shown = time.Now()
+	case q.Get("clean"):
+		a.closing.clean = true
+	}
 }
 
 // tabView is a tab as the shell shows it.
@@ -575,7 +671,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.URL.Path == "/api/tabs" {
-			a.seen.Store(time.Now().UnixNano())
+			a.report(r.URL.Query())
 			localhttp.Respond(w, http.StatusOK, a.tabsView())
 			return
 		}

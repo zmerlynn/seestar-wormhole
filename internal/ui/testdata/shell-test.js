@@ -5,12 +5,15 @@ const settle = async () => {for (let i = 0; i < 20; i++) await Promise.resolve()
 const assert = (ok, message) => {if (!ok) throw new Error(message);};
 // app is the app double: its tabs, its closed profiles, and the requests
 // the shell made; refuse answers an action with a refusal once.
-const app = {tabs: [], closed: [], profiles: true, pick: {seq: 0, path: ''}, requests: [], refuse: {}, next: 2};
+// polls, what each poll for the tabs said in its query, and whether the
+// confirmation showed as it did.
+const app = {tabs: [], closed: [], profiles: true, pick: {seq: 0, path: ''}, requests: [], polls: [], refuse: {}, next: 2};
 const tabEntry = (n, label, rest = {}) => ({path: '/p/' + n + '/', name: label === 'Default' ? 'default' : label, label, copying: false, active: false, ...rest});
 testFetch = async (url, options) => {
   assert(options.headers['X-Seestar-Token'] === 'synthetic-token', 'no token on ' + url);
-  const action = url.replace(/^api\//, ''), body = options.body ? JSON.parse(options.body) : undefined;
+  const [action, query = ''] = url.replace(/^api\//, '').split('?'), body = options.body ? JSON.parse(options.body) : undefined;
   if (body !== undefined) app.requests.push([action, body]);
+  if (action === 'tabs') app.polls.push({query, open: !!$('k-confirm').open});
   const reply = (status, v) => ({ok: status === 200, status, json: async () => v});
   if (app.refuse[action]) {
     const refusal = app.refuse[action];
@@ -198,6 +201,86 @@ async function checkQuit() {
   assert(!$('k-confirm').open && JSON.stringify(app.requests) === '[["quit",{}]]' && !$('ended').hidden, 'not copying, quit asked: ' + JSON.stringify(app.requests));
 }
 
+// A tab with unsaved edits asks before it closes or the app quits, even
+// when idle, and says which form; quitting names the tab when there are
+// several.
+async function checkUnsaved() {
+  const idle = {tone: 'off', words: 'Not connected.', chip: {hidden: true, className: 'chip off', textContent: ''}};
+  app.tabs = [tabEntry(1, 'Default'), tabEntry(2, 'Garden', {copying: true, active: true})];
+  testPages['/p/1/'] = {...idle, copyUnsaved: true};
+  testPages['/p/2/'] = {...idle, lanUnsaved: true};
+  app.requests = [];
+  await refresh();
+  await window.confirmQuit();
+  assert($('k-confirm').open && $('k-cbody').textContent === 'Garden is copying. Copy settings in Default have unsaved changes. The telescope address in Garden has unsaved changes. Quitting stops copying and every connection, and discards the unsaved changes.', 'quit ask: ' + $('k-cbody').textContent);
+  $('k-ccancel').dispatchEvent({type: 'click'});
+  // Idle with unsaved edits, closing asks; Cancel keeps the tab.
+  tabsShown()[0].parentElement.lastChild.dispatchEvent({type: 'click'});
+  await settle();
+  assert($('k-confirm').open && $('k-ctitle').textContent === 'Close Default?' && $('k-cbody').textContent === 'Copy settings have unsaved changes. Closing its tab discards them.' && $('k-cgo').textContent === 'Close tab', 'idle close ask: ' + $('k-cbody').textContent);
+  $('k-ccancel').dispatchEvent({type: 'click'});
+  await settle();
+  assert(app.requests.length === 0 && labels().length === 2, 'Cancel closed Default');
+  tabsShown()[1].parentElement.lastChild.dispatchEvent({type: 'click'});
+  await settle();
+  assert($('k-cbody').textContent === 'Garden is copying. The telescope address has unsaved changes. Closing its tab stops copying and its connection, and discards the unsaved changes.', 'copying close ask: ' + $('k-cbody').textContent);
+  $('k-cgo').dispatchEvent({type: 'click'});
+  await settle();
+  assert(JSON.stringify(labels()) === '["Default"]', 'Garden not closed: ' + labels());
+  // The last tab says it quits; alone, quitting names no tab.
+  tabsShown()[0].parentElement.lastChild.dispatchEvent({type: 'click'});
+  await settle();
+  assert($('k-cbody').textContent === 'Copy settings have unsaved changes. Closing its tab discards them, and quits the app, since it is the last tab.' && $('k-cgo').textContent === 'Close and quit', 'last: ' + $('k-cbody').textContent);
+  $('k-ccancel').dispatchEvent({type: 'click'});
+  await window.confirmQuit();
+  assert($('k-cbody').textContent === 'Copy settings have unsaved changes. Quitting discards them.', 'alone: ' + $('k-cbody').textContent);
+  $('k-ccancel').dispatchEvent({type: 'click'});
+  // The window's ask is judged as things are when it comes, an edit just
+  // made included. The app hears the confirmation shows once it does,
+  // and that it was canceled until the window asks again.
+  const said = () => app.polls.map(p => p.query);
+  testPages['/p/1/'].copyUnsaved = false;
+  await refresh();
+  testPages['/p/1/'].copyUnsaved = true;
+  app.polls = [];
+  await window.confirmQuit(7);
+  await settle();
+  assert($('k-confirm').open && JSON.stringify(app.polls) === '[{"query":"","open":false},{"query":"shown=7","open":true}]', 'ask: ' + JSON.stringify(app.polls));
+  await refresh();
+  $('k-ccancel').dispatchEvent({type: 'click'});
+  await settle();
+  await refresh();
+  assert(JSON.stringify(said()) === '["","shown=7","shown=7","canceled=7","canceled=7"]', 'Cancel: ' + JSON.stringify(app.polls));
+  // Escape cancels as Cancel does.
+  await window.confirmQuit(8);
+  $('k-confirm').close();
+  await settle();
+  assert(JSON.stringify(said().slice(5)) === '["canceled=7","shown=8","canceled=8"]', 'Escape: ' + JSON.stringify(app.polls));
+  // Quit no longer says it shows, and quits.
+  await window.confirmQuit(9);
+  await settle();
+  $('k-cgo').dispatchEvent({type: 'click'});
+  await settle();
+  await refresh();
+  assert(JSON.stringify(said().slice(8)) === '["canceled=8","shown=9",""]' && JSON.stringify(app.requests.at(-1)) === '["quit",{}]', 'Quit: ' + JSON.stringify(app.polls));
+}
+
+// Saved, the window's ask is answered: nothing to ask, which the app
+// quits on; a page's Quit quits at once.
+async function checkSavedQuit() {
+  app.tabs = [tabEntry(1, 'Default')];
+  testPages['/p/1/'] = {tone: 'off', words: 'Not connected.', chip: {hidden: true, className: 'chip off', textContent: ''}};
+  await refresh();
+  app.polls = [];
+  app.requests = [];
+  await window.confirmQuit(8);
+  await settle();
+  assert(!$('k-confirm').open && !app.requests.length && JSON.stringify(app.polls.map(p => p.query)) === '["","clean=8"]', 'saved, the window asked: ' + JSON.stringify(app.requests) + ' ' + JSON.stringify(app.polls));
+  await window.confirmQuit();
+  await settle();
+  assert(!$('k-confirm').open && JSON.stringify(app.requests) === '[["quit",{}]]', 'saved, quit asked: ' + JSON.stringify(app.requests));
+}
+
 async function checkSwitchKeys() {
   app.tabs = [tabEntry(1, 'Default'), tabEntry(2, 'Garden'), tabEntry(3, 'Backyard')];
   await refresh();
@@ -363,5 +446,63 @@ async function checkLaunchQuit() {
     await refresh();
     assert(document.activeElement === $('k-ccancel'), 'the quit dialog lost focus: ' + document.activeElement.tagName);
   } finally {setTimeout = () => {};}
+  await settle();
+}
+
+// A tab's close asked before the window's ask, and answered after it,
+// leaves the window's confirmation as it is, whether it shows or is still
+// being judged: it never takes over the confirmation the ask shows.
+async function checkLateTabClose() {
+  const answered = testFetch;
+  // hold holds the next poll for the tabs until let go.
+  let release = null;
+  const hold = () => {
+    testFetch = (url, options) => {
+      if (!url.startsWith('api/tabs') || url.startsWith('api/tabs/')) return answered(url, options);
+      testFetch = answered;
+      return new Promise(resolve => release = () => resolve(answered(url, options)));
+    };
+  };
+  const two = () => {
+    app.tabs = [tabEntry(1, 'Default'), tabEntry(2, 'Garden')];
+    testPages['/p/1/'] = {copyUnsaved: true};
+    testPages['/p/2/'] = {copyUnsaved: true};
+  };
+  two();
+  await refresh();
+  // Shown: the tab's close, answered, changes nothing; Cancel is the
+  // window ask's, and no tab closes.
+  hold();
+  const closing1 = askClose('/p/1/');
+  await settle();
+  await window.confirmQuit(1);
+  await settle();
+  assert($('k-confirm').open && $('k-ctitle').textContent === 'Quit seestar-wormhole?', 'the window asked no confirmation');
+  release();
+  await closing1;
+  await settle();
+  assert($('k-ctitle').textContent === 'Quit seestar-wormhole?' && $('k-cgo').textContent === 'Quit', 'the tab took over the confirmation: ' + $('k-ctitle').textContent);
+  app.polls = [];
+  $('k-ccancel').dispatchEvent({type: 'click'});
+  await settle();
+  assert(JSON.stringify(app.polls.map(p => p.query)) === '["canceled=1"]' && app.tabs.length === 2, 'Cancel: ' + JSON.stringify(app.polls) + ' ' + app.tabs.length);
+  // Judged: the tab's close, answered first, shows nothing; the window's
+  // ask shows its confirmation once judged.
+  two();
+  await refresh();
+  await askClose('/p/2/');
+  assert($('k-confirm').open && $('k-ctitle').textContent === 'Close Garden?', 'the tab asked no confirmation');
+  $('k-ccancel').dispatchEvent({type: 'click'});
+  await settle();
+  hold();
+  const judging = window.confirmQuit(2);
+  await settle();
+  await askClose('/p/1/');
+  assert(!$('k-confirm').open, 'the tab showed its confirmation as the window was judged');
+  release();
+  await judging;
+  await settle();
+  assert($('k-confirm').open && $('k-ctitle').textContent === 'Quit seestar-wormhole?' && app.polls.at(-1).query === 'shown=2', 'the window asked no confirmation: ' + JSON.stringify(app.polls.at(-1)));
+  $('k-ccancel').dispatchEvent({type: 'click'});
   await settle();
 }

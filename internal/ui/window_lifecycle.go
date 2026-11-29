@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"strconv"
 	"time"
 )
 
@@ -22,10 +23,15 @@ type windowCallbacks struct {
 
 // windowShell is what the window asks the app of the shell page it shows:
 // whether the shell asked for its tabs since a time, waiting briefly for
-// it to, and whether quitting asks the shell to confirm first.
+// it to; the ask to quit for a close, pending or fresh, or none when the
+// shell isn't there to ask; waiting while the shell answers it, whether
+// the window quits; and, waiting briefly for a fresh ask, whether the
+// shell said there is nothing to ask.
 type windowShell struct {
-	live    func(time.Time) bool
-	confirm func() bool
+	live   func(time.Time) bool
+	ask    func() (id int64, fresh bool)
+	settle func(ctx context.Context, id int64) bool
+	judged func(id int64, fresh bool) bool
 }
 
 type windowShellKey struct{}
@@ -37,26 +43,50 @@ func shellOf(ctx context.Context) *windowShell {
 	return s
 }
 
-// confirmQuitJS asks the shell to confirm quitting while a tab copies.
-const confirmQuitJS = "typeof confirmQuit === 'function' && confirmQuit()"
+// confirmQuitJS is the ask numbered id for the shell to quit, which
+// confirms first while a tab copies or has unsaved edits.
+func confirmQuitJS(id int64) string {
+	return "typeof confirmQuit === 'function' && confirmQuit(" + strconv.FormatInt(id, 10) + ")"
+}
 
 func runWindow(ctx context.Context, url string, quit func(), activate <-chan struct{}, create func(windowCallbacks) windowActions) error {
 	started, returned := make(chan struct{}, 1), make(chan struct{})
 	shutdown := func() { quit(); <-ctx.Done() }
 	shell := shellOf(ctx)
 	var actions windowActions
-	// ask asks the shell to confirm quitting, when it should: the shell
-	// then quits, or doesn't.
-	ask := func() bool {
-		if ctx.Err() != nil || shell == nil || shell.confirm == nil || actions.exec == nil || !shell.confirm() {
-			return false
+	// ask asks the shell whether to quit, when it is there to: it says
+	// nothing is copying or unsaved, and the window quits, or shows its
+	// confirmation for as long as the user likes, which quits or doesn't.
+	// A shell that doesn't answer soon, or stops showing it, as one that
+	// crashed, reloaded or was navigated away, doesn't hold quitting up.
+	// A close while one is asked is the same ask. It is the ask's number,
+	// 0 when the shell isn't asked, and whether it was asked just now.
+	ask := func() (int64, bool) {
+		if ctx.Err() != nil || shell == nil || shell.ask == nil || shell.settle == nil || actions.exec == nil {
+			return 0, false
 		}
-		actions.exec(confirmQuitJS)
-		return true
+		id, fresh := shell.ask()
+		if id != 0 && fresh {
+			actions.exec(confirmQuitJS(id))
+			go func() {
+				if shell.settle(ctx, id) {
+					quit()
+				}
+			}()
+		}
+		return id, fresh
 	}
 	callbacks := windowCallbacks{
+		// A quit refused here is refused to whoever asked it, as an Apple
+		// event, or logging out, which then stops, so it waits briefly for
+		// the shell to say there is nothing to ask: then it quits at once.
+		// Otherwise it is refused, and the ask goes on as a close's does.
+		// Only a fresh ask is waited on: the wait may hold up the shell's
+		// answer, as on Windows, so quits queued behind it each waiting
+		// could outlast the time it has to answer. One already asked is
+		// refused at once, unless the shell already said it was clean.
 		shouldQuit: func() bool {
-			if ask() {
+			if id, fresh := ask(); id != 0 && (shell.judged == nil || !shell.judged(id, fresh)) {
 				return false
 			}
 			quit()
@@ -72,7 +102,7 @@ func runWindow(ctx context.Context, url string, quit func(), activate <-chan str
 		closing: func(cancel func()) {
 			if ctx.Err() == nil {
 				cancel()
-				if !ask() {
+				if id, _ := ask(); id == 0 {
 					quit()
 				}
 			}

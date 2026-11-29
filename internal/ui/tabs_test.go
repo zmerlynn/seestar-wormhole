@@ -1018,3 +1018,57 @@ func TestTabsPortGate(t *testing.T) {
 	release()
 	<-held
 }
+
+// The shell's poll is heard as live whatever it says, and what it says
+// of the window's pending ask to quit, by number, is that ask's answer:
+// what it says of another, or with none pending, is nothing.
+func TestTabsPollReportsShell(t *testing.T) {
+	a := &app{host: "127.0.0.1:1", token: "synthetic-token"}
+	poll := func(query string) {
+		r := httptest.NewRequest("GET", "http://127.0.0.1:1/api/tabs"+query, nil)
+		r.Header.Set("X-Seestar-Token", a.token)
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("tabs%s: %d", query, w.Code)
+		}
+	}
+	poll("?canceled=1&clean=1")
+	if time.Since(time.Unix(0, a.seen.Load())) > time.Second || a.closing != (closeAsk{}) {
+		t.Fatalf("seen %d, closing %+v", a.seen.Load(), a.closing)
+	}
+	if id, fresh := a.askClose(time.Second); id != 1 || !fresh {
+		t.Fatalf("asked %d, fresh %v", id, fresh)
+	}
+	if id, fresh := a.askClose(time.Second); id != 1 || fresh {
+		t.Fatalf("asked %d again, fresh %v", id, fresh)
+	}
+	poll("?shown=2")
+	poll("?clean=0")
+	poll("?canceled=")
+	poll("")
+	if a.closing != (closeAsk{id: 1}) {
+		t.Fatalf("another ask's answer was heard: %+v", a.closing)
+	}
+	poll("?shown=1")
+	if a.closing.shown.IsZero() || a.closing.clean {
+		t.Fatalf("shown not heard: %+v", a.closing)
+	}
+	poll("?clean=1")
+	if !a.closing.clean {
+		t.Fatalf("clean not heard: %+v", a.closing)
+	}
+	// Canceled, the ask is done at once: the next close is a new ask,
+	// which word of the old one doesn't answer.
+	poll("?canceled=1")
+	if a.closing != (closeAsk{}) {
+		t.Fatalf("canceled not heard: %+v", a.closing)
+	}
+	if id, fresh := a.askClose(time.Second); id != 2 || !fresh {
+		t.Fatalf("asked %d after Cancel, fresh %v", id, fresh)
+	}
+	poll("?canceled=1&shown=1&clean=1")
+	if a.closing != (closeAsk{id: 2}) {
+		t.Fatalf("the canceled ask's answer was heard: %+v", a.closing)
+	}
+}

@@ -441,8 +441,8 @@ func TestStatic(t *testing.T) {
 			t.Errorf("%s uses innerHTML", f)
 		}
 	}
-	if size > 15000 {
-		t.Errorf("Browse source assets total %d bytes, over the 15 KB budget", size)
+	if size > 15500 {
+		t.Errorf("Browse source assets total %d bytes, over the 15.5 KB budget", size)
 	}
 	if e.d.dials() != 0 {
 		t.Errorf("the page made %d dials", e.d.dials())

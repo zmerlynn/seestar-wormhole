@@ -81,8 +81,14 @@ type server struct {
 	// started is set, under admit, once copying has started since the app
 	// did, from the page or as the app opened.
 	started bool
+	// stopped is set, under admit, once Stop was pressed since the app
+	// opened: copying that waits to start as the app opens gives way to it.
+	stopped bool
 
-	mu       sync.Mutex
+	mu sync.Mutex
+	// waiting is whether copying waits for its target to start as the app
+	// opens. Copy settings are locked while it does, as while copying is on.
+	waiting  bool
 	file     *settingsFile
 	browse   *browse.Handler // without statuses until a folder is saved
 	sessions *browse.Sessions
@@ -442,7 +448,8 @@ func (s *server) moveHistory(set Settings) error {
 	return nil
 }
 
-// errStarted refuses the start as the app opens once copying has started.
+// errStarted refuses the start as the app opens once copying has started,
+// or Stop was pressed, since the app opened.
 var errStarted = errors.New("copying has started since the app opened")
 
 // noTarget is a start refused because the telescope has no target yet.
@@ -468,11 +475,14 @@ func (s *server) startCopyingSeq(opening bool) (seq uint64, err error) {
 	s.admit.Lock()
 	defer s.admit.Unlock()
 	defer func() { seq = s.rep.next() }()
-	if opening && s.started {
+	if opening && (s.started || s.stopped) {
 		return 0, errStarted
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if opening {
+		defer func() { s.waiting = errors.As(err, new(noTarget)) }()
+	}
 	t, terr := s.target()
 	if err := s.ready(t, terr); err != nil {
 		return 0, err
@@ -490,6 +500,17 @@ func (s *server) startCopyingSeq(opening bool) (seq uint64, err error) {
 	s.started = true
 	s.preview.discard()
 	return 0, nil
+}
+
+// stopOpening gives up copying that waits to start as the app opens, for
+// Stop: the settings unlock, and it never starts after.
+func (s *server) stopOpening() {
+	s.admit.Lock()
+	defer s.admit.Unlock()
+	s.stopped = true
+	s.mu.Lock()
+	s.waiting = false
+	s.mu.Unlock()
 }
 
 // startOutcome is a start's outcome.
@@ -523,7 +544,14 @@ func (s *server) startPreview() (seq uint64, err error) {
 
 // copyView is the Copy tab with its preview.
 func (s *server) copyView() copyView {
+	s.mu.Lock()
+	waiting := s.waiting
+	s.mu.Unlock()
 	v := s.copy.view(time.Now())
+	if waiting && v.State == stOff {
+		v.Waiting = true
+		v.Title = "Copying starts once the connection is ready."
+	}
 	v.Preview = s.preview.view()
 	return v
 }
@@ -1128,7 +1156,7 @@ func (s *server) save(w http.ResponseWriter, in input) {
 	// s.admit is released before reporting and answering, on every path.
 	s.admit.Lock()
 	s.mu.Lock()
-	if s.copy.on() {
+	if s.copy.on() || s.waiting {
 		s.mu.Unlock()
 		s.admit.Unlock()
 		localhttp.Respond(w, http.StatusConflict, struct {
@@ -1247,6 +1275,7 @@ func (s *server) copyAction(w http.ResponseWriter, action string) {
 		seq, err = s.startCopyingSeq(false)
 		s.rep.send(startOutcome(err, seq))
 	case "stop":
+		s.stopOpening()
 		s.copy.stop()
 	case "check":
 		s.copy.check()

@@ -16,6 +16,8 @@ const menu = (page) => page.locator('#a-dialog');
 const row = (page, name) => page.locator('#a-list button', { hasText: name });
 const ptab = (page, name) => page.locator('#profile-tabs').getByRole('tab', { name });
 const frameOf = (page, n) => page.frameLocator('#pframe-' + n);
+// tabsAsk matches the shell's asks for the tabs, each with its query.
+const tabsAsk = /\/api\/tabs(\?|$)/;
 
 // openShell loads the shell and waits for Default's page in its tab.
 async function openShell(page, app) {
@@ -174,7 +176,7 @@ test('the quit dialog keeps focus before the user acts', async ({ page, startApp
   await openShell(page, app);
   await expect(frameOf(page, 1).locator('#start')).toBeFocused();
   // Default answers as copying, without a telescope to copy from.
-  await page.route('**/api/tabs', async (route) => {
+  await page.route(tabsAsk, async (route) => {
     const response = await route.fetch();
     const v = await response.json();
     v.tabs[0].copying = true;
@@ -245,7 +247,7 @@ test('a profile opened while the last close asks keeps the app and shows it', as
   const app = await startApp();
   await openShell(page, app);
   // Default answers as connected, without a telescope to connect to.
-  await page.route('**/api/tabs', async (route) => {
+  await page.route(tabsAsk, async (route) => {
     const response = await route.fetch();
     const v = await response.json();
     for (const t of v.tabs) t.active = true;
@@ -253,7 +255,7 @@ test('a profile opened while the last close asks keeps the app and shows it', as
   });
   await page.getByRole('button', { name: 'Close Default' }).click();
   await expect(page.locator('#k-confirm')).toBeVisible();
-  await page.unroute('**/api/tabs');
+  await page.unroute(tabsAsk);
   await expect(page.locator('#k-cgo')).toHaveText('Close and quit');
 
   // A launch of Garden asks the app to open it meanwhile.
@@ -269,4 +271,235 @@ test('a profile opened while the last close asks keeps the app and shows it', as
   await expect(ptab(page, 'Garden')).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('#ended')).toBeHidden();
   await expect(frameOf(page, 2).locator('#quit')).toBeEnabled();
+});
+
+test('Quit and closing a tab ask first while its page has unsaved changes', async ({ page, startApp }) => {
+  const app = await startApp({ 'config.json': lan() });
+  addGarden(app);
+  await openShell(page, app);
+  await page.getByRole('button', { name: 'Open a profile' }).click();
+  await row(page, 'Garden').click();
+  await expect(frameOf(page, 2).locator('#quit')).toBeEnabled();
+  await ptab(page, 'Default').click();
+  const address = frameOf(page, 1).locator('#lan-address');
+  await address.fill('127.0.0.1:1');
+  await expect(frameOf(page, 1).locator('#lan-cancel')).toBeVisible();
+
+  const dialog = page.locator('#k-confirm');
+  await page.evaluate(() => window.confirmQuit());
+  await expect(dialog).toBeVisible();
+  await expect(page.locator('#k-cbody')).toHaveText('The telescope address in Default has unsaved changes. Quitting discards them.');
+  await page.locator('#k-ccancel').click();
+  await expect(dialog).toBeHidden();
+
+  await page.getByRole('button', { name: 'Close Default' }).click();
+  await expect(dialog).toBeVisible();
+  await expect(page.locator('#k-cbody')).toHaveText('The telescope address has unsaved changes. Closing its tab discards them.');
+  await expect(page.locator('#k-cgo')).toHaveText('Close tab');
+  await page.locator('#k-ccancel').click();
+  await expect(page.locator('#profile-tabs').getByRole('tab')).toHaveCount(2);
+
+  // Back to the saved address, nothing asks.
+  await frameOf(page, 1).locator('#lan-cancel').click();
+  await page.getByRole('button', { name: 'Close Default' }).click();
+  await expect(page.locator('#profile-tabs').getByRole('tab')).toHaveCount(1);
+  expect(app.child.exitCode).toBe(null);
+});
+
+// asked is what a poll for the tabs said of the window's ask to quit.
+const asked = (request) => [...new URL(request.url()).searchParams.keys()].join('&');
+
+test("the window's ask to quit is judged as the page is, an edit just made included, and its Cancel is heard though no word of it showing is", async ({ page, startApp }) => {
+  const app = await startApp({ 'config.json': lan() });
+  await openShell(page, app);
+  // Every word that the confirmation shows is lost; Cancel still gets
+  // through, and keeps saying so.
+  let aborted = 0, openWhenSaid = true;
+  const canceled = [];
+  await page.route(tabsAsk, async (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    if (q.get('shown') === '1') {
+      openWhenSaid &&= await page.locator('#k-confirm').evaluate((e) => e.open);
+      aborted++;
+      return route.abort();
+    }
+    if (q.get('canceled') === '1') canceled.push(q.toString());
+    return route.continue();
+  });
+  await frameOf(page, 1).locator('#lan-address').fill('127.0.0.1:1');
+  await page.evaluate(() => window.confirmQuit(1));
+  await expect(page.locator('#k-confirm')).toBeVisible();
+  await expect(page.locator('#k-cbody')).toHaveText('The telescope address has unsaved changes. Quitting discards them.');
+  await expect.poll(() => aborted).toBeGreaterThan(0);
+  expect(openWhenSaid).toBe(true);
+  await page.locator('#k-ccancel').click();
+  await expect(page.locator('#k-confirm')).toBeHidden();
+  await expect.poll(() => canceled.length, { timeout: 5000 }).toBeGreaterThan(1);
+  await expect(frameOf(page, 1).locator('#lan-address')).toHaveValue('127.0.0.1:1');
+  expect(app.child.exitCode).toBe(null);
+});
+
+test("a tab's close answered after the window's ask leaves the window's confirmation, and closes no tab", async ({ page, startApp }) => {
+  const app = await startApp({ 'config.json': lan() });
+  addGarden(app);
+  await openShell(page, app);
+  await page.getByRole('button', { name: 'Open a profile' }).click();
+  await row(page, 'Garden').click();
+  await expect(frameOf(page, 2).locator('#quit')).toBeEnabled();
+  await ptab(page, 'Default').click();
+  await frameOf(page, 1).locator('#lan-address').fill('127.0.0.1:1');
+  // The tab's close, as its × asks it, waits for the tabs as the window
+  // asks.
+  let release, received, first = true;
+  const gate = new Promise((resolve) => release = resolve), entered = new Promise((resolve) => received = resolve);
+  await page.route(tabsAsk, async (route) => {
+    if (!first) return route.continue();
+    first = false;
+    const response = await route.fetch();
+    received();
+    await gate;
+    await route.fulfill({ response });
+  });
+  const closing = page.evaluate(() => askClose('/p/1/'));
+  await entered;
+  await page.evaluate(() => window.confirmQuit(1));
+  await expect(page.locator('#k-ctitle')).toHaveText('Quit seestar-wormhole?');
+  const canceled = page.waitForRequest((r) => tabsAsk.test(r.url()) && asked(r) === 'canceled');
+  release();
+  await closing;
+  await expect(page.locator('#k-ctitle')).toHaveText('Quit seestar-wormhole?');
+  await expect(page.locator('#k-cgo')).toHaveText('Quit');
+  await page.locator('#k-ccancel').click();
+  expect(new URL((await canceled).url()).searchParams.get('canceled')).toBe('1');
+  await expect(page.locator('#profile-tabs').getByRole('tab')).toHaveCount(2);
+  expect(app.child.exitCode).toBe(null);
+});
+
+test("a Copy Save under way is unsaved for the window's ask, its form edited back to the old settings", async ({ page, startApp }) => {
+  const app = await startApp({ 'config.json': lan('127.0.0.1:1'), 'copy.json': (folder) => ({ version: 1, folder }) });
+  await openShell(page, app);
+  const profile = frameOf(page, 1);
+  await profile.getByRole('tab', { name: 'Copy', exact: true }).click();
+  await profile.locator('#s-change').click();
+  // The Save is written, but its answer, and any status read that would
+  // tell the page of it, are held.
+  let release, written;
+  const gate = new Promise((resolve) => release = resolve), saved = new Promise((resolve) => written = resolve);
+  await page.route('**/copy/api/status', async (route) => {
+    await gate;
+    await route.continue();
+  });
+  await page.route('**/copy/api/settings', async (route) => {
+    const response = await route.fetch();
+    written();
+    await gate;
+    await route.fulfill({ response });
+  });
+  try {
+    await profile.getByLabel('Leave out', { exact: true }).fill('being-saved');
+    await profile.locator('#f-save').click();
+    await saved;
+    await profile.getByLabel('Leave out', { exact: true }).fill('');
+    expect(JSON.parse(fs.readFileSync(app.copyFile, 'utf8')).excludes).toEqual(['being-saved']);
+    await expect(profile.locator('#tab-copy-unsaved')).toBeVisible();
+    await page.evaluate(() => window.confirmQuit(1));
+    await expect(page.locator('#k-confirm')).toBeVisible();
+    await expect(page.locator('#k-cbody')).toHaveText('Copy settings have unsaved changes. Quitting discards them.');
+    expect(await page.evaluate(() => said)).toBe('shown');
+    await page.locator('#k-ccancel').click();
+  } finally {
+    release();
+  }
+  // Saved, the edit back is an edit from the new settings.
+  const frame = page.frames().find((f) => f.url().includes('/p/1/'));
+  await expect.poll(() => frame.evaluate(() => copySaving)).toBe(false);
+  await expect(profile.locator('#tab-copy-unsaved')).toBeVisible();
+  expect(app.child.exitCode).toBe(null);
+});
+
+test("a Copy Save whose answer is lost stays unsaved for the window's ask and the tab's close, its form edited back to the old settings", async ({ page, startApp }) => {
+  const app = await startApp({ 'config.json': lan('127.0.0.1:1'), 'copy.json': (folder) => ({ version: 1, folder }) });
+  await openShell(page, app);
+  const profile = frameOf(page, 1);
+  await profile.getByRole('tab', { name: 'Copy', exact: true }).click();
+  await profile.locator('#s-change').click();
+  // The Save is written, then its connection drops; status reads are held
+  // until the end.
+  let release, written, resume;
+  const gate = new Promise((resolve) => release = resolve), saved = new Promise((resolve) => written = resolve);
+  const statusGate = new Promise((resolve) => resume = resolve);
+  await page.route('**/copy/api/status', async (route) => {
+    await statusGate;
+    await route.continue();
+  });
+  await page.route('**/copy/api/settings', async (route) => {
+    await route.fetch();
+    written();
+    await gate;
+    await route.abort('connectionreset');
+  });
+  const closes = [];
+  page.on('request', (r) => {
+    if (r.url().endsWith('/api/tabs/close')) closes.push(r.url());
+  });
+  try {
+    await profile.getByLabel('Leave out', { exact: true }).fill('being-saved');
+    await profile.locator('#f-save').click();
+    await saved;
+    await profile.getByLabel('Leave out', { exact: true }).fill('');
+    release();
+    const frame = page.frames().find((f) => f.url().includes('/p/1/'));
+    await expect.poll(() => frame.evaluate(() => copySaving)).toBe(false);
+    expect(JSON.parse(fs.readFileSync(app.copyFile, 'utf8')).excludes).toEqual(['being-saved']);
+    await expect(profile.locator('#f-saved')).toHaveText("Couldn't hear back from the save. Your changes may not have been saved; the app is checking.");
+    await expect(profile.locator('#tab-copy-unsaved')).toBeVisible();
+    await expect(profile.locator('#c-wait')).toBeVisible();
+    await page.evaluate(() => window.confirmQuit(1));
+    await expect(page.locator('#k-cbody')).toHaveText('Copy settings have unsaved changes. Quitting discards them.');
+    expect(await page.evaluate(() => said)).toBe('shown');
+    await page.locator('#k-ccancel').click();
+    await page.getByRole('button', { name: 'Close Default' }).click();
+    await expect(page.locator('#k-confirm')).toBeVisible();
+    await expect(page.locator('#k-cgo')).toHaveText('Close and quit');
+    await page.locator('#k-ccancel').click();
+    expect(closes).toEqual([]);
+  } finally {
+    release();
+    resume();
+  }
+  // Read since, the saved settings are what the edit back is unsaved
+  // against.
+  const frame = page.frames().find((f) => f.url().includes('/p/1/'));
+  await expect.poll(() => frame.evaluate(() => copyBase.excludes.join())).toBe('being-saved');
+  await expect(profile.locator('#tab-copy-unsaved')).toBeVisible();
+  await expect(profile.getByLabel('Leave out', { exact: true })).toHaveValue('');
+  expect(closes).toEqual([]);
+  expect(app.child.exitCode).toBe(null);
+});
+
+test("with nothing to ask, the window's ask says so and shows nothing", async ({ page, startApp }) => {
+  const app = await startApp({ 'config.json': lan() });
+  await openShell(page, app);
+  const said = page.waitForRequest((r) => tabsAsk.test(r.url()) && asked(r) === 'clean');
+  await page.evaluate(() => window.confirmQuit(1));
+  expect(new URL((await said).url()).searchParams.get('clean')).toBe('1');
+  await expect(page.locator('#k-confirm')).toBeHidden();
+});
+
+test("a reloaded shell says nothing of the window's ask its confirmation showed", async ({ page, startApp }) => {
+  const app = await startApp({ 'config.json': lan() });
+  await openShell(page, app);
+  await frameOf(page, 1).locator('#lan-address').fill('127.0.0.1:1');
+  const shown = page.waitForRequest((r) => tabsAsk.test(r.url()) && asked(r) === 'shown');
+  await page.evaluate(() => window.confirmQuit(1));
+  await shown;
+  const polls = [];
+  page.on('request', (r) => {
+    if (tabsAsk.test(r.url())) polls.push(asked(r));
+  });
+  await page.reload();
+  await expect(frameOf(page, 1).locator('#quit')).toBeEnabled();
+  await expect(page.locator('#k-confirm')).toBeHidden();
+  await expect.poll(() => polls.length, { timeout: 5000 }).toBeGreaterThan(2);
+  expect(polls.every((q) => q === '')).toBe(true);
 });

@@ -154,7 +154,7 @@ test('a failed first Save is off while it runs and says so, and Enter saves', as
   } finally {
     release();
   }
-  await expect(page.locator('#f-saved')).toHaveText("Couldn't save settings. Your changes have not been saved. Try saving again.");
+  await expect(page.locator('#f-saved')).toHaveText("Couldn't hear back from the save. Your changes may not have been saved; the app is checking.");
   await expect(page.locator('#f-saved')).toBeFocused();
   await expect(page.locator('#f-saved')).toBeInViewport();
   await expect(copySave(page)).toBeEnabled();
@@ -1020,6 +1020,45 @@ test('a serial heard at an address with a folder is offered that folder, and not
   await expect(page.locator('#s-summary')).toContainText('Copying to ' + app.folder + ' ');
   expect(readJSON(app.copyFile).telescopes).toEqual({ 'serial:SYNTHETIC-HEARD': { folder: app.folder } });
 });
+
+for (const outcome of ['taken', 'refused']) {
+  test(`while the address's folder is being taken the form can't be edited or saved, and once it is ${outcome} the form is as it should be`, async ({ page, startApp }) => {
+    const app = await startApp({
+      'config.json': { ...lan(), lan_serial: 'SYNTHETIC-HEARD' },
+      'copy.json': (folder) => ({ version: 1, folder, start_copying: false, telescopes: { 'address:127.0.0.1:14450': { folder } } }),
+    });
+    await openApp(page, app.url);
+    await tab(page, 'Copy').click();
+    let release, entered;
+    const held = new Promise((resolve) => { release = resolve; }), received = new Promise((resolve) => { entered = resolve; });
+    await page.route('**/copy/api/adopt', async (route) => {
+      entered();
+      await held;
+      if (outcome === 'refused') await route.fulfill({ status: 409, json: { error: 'Refused for this test.' } });
+      else await route.continue();
+    });
+    await page.getByRole('button', { name: "Use the address's folder" }).click();
+    await received;
+    await expect(page.locator('#f-folder')).toBeDisabled();
+    await expect(field(page, 'Leave out')).toBeDisabled();
+    await expect(copySave(page)).toBeDisabled();
+    // Under way, it may yet save, so quitting and closing the tab ask.
+    await expect(page.locator('#tab-copy-unsaved')).toBeVisible();
+    release();
+    if (outcome === 'refused') {
+      await expect(page.locator('#s-offer-result')).toHaveText('Refused for this test.');
+      await expect(page.locator('#f-folder')).toBeEnabled();
+      await field(page, 'Leave out').fill('kept');
+      await expect(page.locator('#tab-copy-unsaved')).toBeVisible();
+      expect(readJSON(app.copyFile).telescopes).toEqual({ 'address:127.0.0.1:14450': { folder: app.folder } });
+    } else {
+      await expect(page.locator('#f-saved')).toHaveText('Settings saved.');
+      await expect(page.locator('#s-summary')).toContainText('Copying to ' + app.folder + ' ');
+      await expect(page.locator('#tab-copy-unsaved')).toBeHidden();
+      expect(readJSON(app.copyFile).telescopes).toEqual({ 'serial:SYNTHETIC-HEARD': { folder: app.folder } });
+    }
+  });
+}
 
 test('Copy settings field errors show under each field and nothing is saved', async ({ page, startApp }) => {
   const files = setUp('/nowhere');

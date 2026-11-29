@@ -398,6 +398,18 @@ header {
 #tabs-note {
   margin-bottom:1rem
 }
+/* A tab whose form has unsaved edits shows a dot after its label; its
+   border keeps it drawn under forced colors. */
+.unsaved-dot {
+  display:inline-block;
+  width:.5rem;
+  height:.5rem;
+  margin-inline-start:.35rem;
+  vertical-align:middle;
+  border-radius:50%;
+  border:1px solid var(--busy);
+  background:var(--busy)
+}
 #route-choice {
   margin:0 0 1rem
 }

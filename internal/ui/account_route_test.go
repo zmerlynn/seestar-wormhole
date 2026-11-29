@@ -712,6 +712,42 @@ func TestAdapterCopyOnceWaitsForAttach(t *testing.T) {
 	}
 }
 
+// Copying that waits to start as the app opens locks the route and this
+// network's address as copying on does, so no address edited meanwhile
+// is passed over by the start. Connect, which it waits for, stays open,
+// and copying then starts through the account.
+func TestAdapterWaitLocksTheRoute(t *testing.T) {
+	e := newViaEnv(t, nil)
+	e.s.copy.Quit()
+	saved := copyapp.DefaultSettings()
+	saved.Folder, saved.StartCopying = e.folder, true
+	e.mount(&saved)
+	e.s.copy.Start()
+	e.until("copying to wait to start", e.s.copy.Waiting)
+	if !e.locked() {
+		t.Error("the status doesn't lock the route while copying waits to start")
+	}
+	if code, body := e.post("/api/route", `{"settings":{"route":"lan","lan_address":"192.0.2.20"}}`); code != 400 || !strings.Contains(body, `"code":"route_locked"`) {
+		t.Errorf("a save of this network's address while copying waits = %d %s", code, body)
+	}
+	if e.s.settings.Route == routeLAN {
+		t.Errorf("a refused save changed the route: %+v", e.s.settings)
+	}
+	d := &echoDialer{}
+	m := newMirrored("synthetic-device-a", d)
+	m.gate = make(chan struct{})
+	e.connectWith(m, testSettings())
+	time.Sleep(1500 * time.Millisecond) // more than one of copy-once's looks
+	if got := e.copiedFile("MyWorks/a.jpg"); got != "" {
+		t.Errorf("before the attach: copied %q", got)
+	}
+	close(m.gate)
+	e.until("copy-once's copy", func() bool { return e.copiedFile("MyWorks/a.jpg") == "AAA" })
+	if len(e.tcpDials()) != 0 {
+		t.Errorf("copied over this network: %q", e.tcpDials())
+	}
+}
+
 // A target captured in one run is refused after Stop and in the next
 // run, where the run's own target dials.
 func TestAdapterCapturedTargetRefused(t *testing.T) {

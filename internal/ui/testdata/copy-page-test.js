@@ -165,13 +165,14 @@ async function checkCopyWhat(st) {
   // Each pick fills or empties Only copy, and Save sends it; the saved
   // patterns show their own option, so Custom saved as the FITS pair comes
   // back as FITS files only.
-  let sent = null;
+  let sent = null, saved = st.after.settings;
   api = async (action, body) => {
     if (action === 'settings') {
       sent = body;
-      return {...st.saved, settings: {...st.saved.settings, includes: body.includes}};
+      saved = {...st.saved.settings, includes: body.includes};
+      return {...st.saved, settings: saved};
     }
-    return st.after;
+    return {...st.after, settings: saved};
   };
   openCopyForm();
   $('f-in').value = '*.jpg\n*.png';
@@ -409,12 +410,13 @@ async function checkCopyOnceInterval(st) {
   copyAssert($('f-int').disabled && $('f-int').value === '12', 'copy once left the interval at ' + JSON.stringify($('f-int').value) + (($('f-int').disabled) ? '' : ', enabled'));
   copyAssert($('f-int-err').hidden && $('f-int').getAttribute('aria-invalid') === null, 'copy once kept the interval error');
   let sent = null;
+  const saved = {...st.saved.settings, once: true, interval_minutes: 12};
   api = async (action, body) => {
     if (action === 'settings') {
       sent = body;
-      return {...st.saved, settings: {...st.saved.settings, once: true, interval_minutes: 12}};
+      return {...st.saved, settings: saved};
     }
-    return st.after;
+    return {...st.after, settings: saved};
   };
   $('f-folder').value = st.saved.settings.folder;
   await copySave();
@@ -464,6 +466,7 @@ async function checkLostLine(st) {
   copyFixture(st, st.unlocked);
   copyRender(st.after);
   $('x-days').value = '30';
+  openCopyForm();
   $('f-ex').value = 'Draft';
   const views = ['c-box', 'c-preview', 'x-box', 'x-preview'], actions = ['c-start', 'c-pbtn', 'x-find', 'f-set', 'h-clear'];
   // Browse asks the server itself: only the controls' loss makes it inert.
@@ -488,7 +491,7 @@ async function checkLostLine(st) {
   // Copy's status read again clears it.
   api = async (action, body, base) => base === '/copy/api/' ? st.after : st.unlocked;
   await poll();
-  copyAssert($('lost').hidden && !$('c-start').disabled, 'copy stayed lost after its status was read');
+  copyAssert($('lost').hidden && !$('x-find').disabled, 'copy stayed lost after its status was read');
   // The controls too: on this network the header line is the last known
   // state.
   api = async () => {
@@ -520,7 +523,8 @@ async function checkLostLine(st) {
   await polled;
   copyAssert($('lost').hidden && $('last-known').hidden, 'the loss stayed after a poll succeeded');
   for (const id of views) copyAssert($(id).getAttribute('data-stale') === null, id + ' stayed stale');
-  for (const id of actions) copyAssert(!$(id).disabled, id + ' stayed off');
+  // The draft holds Copy's runs, which wait for its Save or Cancel.
+  for (const id of actions) copyAssert($(id).disabled === ['c-start', 'c-pbtn'].includes(id), id + ' stayed off, or the draft did not hold it');
   copyAssert($('x-days').value === '30' && $('f-ex').value === 'Draft', 'a draft was lost');
 }
 
@@ -617,6 +621,30 @@ async function checkTelescopeLine(st) {
   shows('unreachable', "Can't reach " + name + ' at ' + savedAddress, home, full, 'error');
   render({...st.unlocked, telescope_name: ''});
   shows('unreachable, no name', "Can't reach " + savedAddress, '', '', 'error');
+  // Saved without a port, it is on 445: a Test reaching it there is its
+  // Test, and so is a Cancel's; one on another port isn't.
+  const portless = {...lan, settings: {...lan.settings, lan_address: '192.0.2.20'}};
+  const header = () => $('connection-text').textContent + ' ' + $('connection-dot').getAttribute('data-tone');
+  render(portless);
+  lanReach = {address: '192.0.2.20:445', ok: true};
+  controls();
+  copyAssert(header() === name + ' on this network, reachable on', 'reachable, saved without a port: ' + header());
+  lanReach = {address: '192.0.2.20:445', ok: false};
+  controls();
+  copyAssert(header() === "Can't reach " + name + ' at 192.0.2.20 error', 'unreachable, saved without a port: ' + header());
+  lanReach = {address: '192.0.2.20:4445', ok: true};
+  controls();
+  copyAssert(header() === name + ' on this network off', 'another port, saved without a port: ' + header());
+  // A Test of the saved address says nothing of saving it, and Cancel
+  // keeps its result.
+  $('lan-address').value = '192.0.2.20';
+  const was = api;
+  api = async (action, body, base) => action === 'test' ? {ok: true, address: '192.0.2.20:445', message: 'Reached SMB.'} : {telescopes: []};
+  await lanTest();
+  api = was;
+  copyAssert(/^Reached SMB\./.test($('lan-result').textContent) && !$('lan-result').textContent.includes('Save to use this address'), 'a Test of the address saved without a port says to save it: ' + $('lan-result').textContent);
+  lanCancel();
+  copyAssert(header() === name + ' on this network, reachable on', 'Cancel dropped the Test of the address saved without a port: ' + header());
   render(lan);
   lanReach = null;
   copyRender(notSetUp(lanKey));
@@ -702,6 +730,12 @@ async function checkLANReached(st) {
   // Through the account, there is no address.
   render({...lan, settings: {...lan.settings, route: 'account'}});
   copyAssert(reached() === '', 'shown through the account: ' + reached());
+  // Saved without a port, it is on 445: reached there, it is the saved one.
+  render({...lan, settings: {...lan.settings, lan_address: '192.0.2.20'}});
+  copyRender(at('192.0.2.20:445', false));
+  copyAssert(reached() === '', 'shown for the address saved without a port: ' + reached());
+  copyRender(at('192.0.2.20:4445', false));
+  copyAssert(reached() === 'Copy last reached ' + name + ' at 192.0.2.20:4445.', 'another port, saved without a port: ' + reached());
 }
 
 // Back at a telescope after another route, the header shows nothing of a
@@ -723,6 +757,7 @@ async function checkTelescopeReturn(st) {
   copyFixture(st, lan);
   copyRender(old);
   shows('first visit', '/synthetic/Old', '192.0.2.99:4445');
+  openCopyForm();
   $('f-ex').value = 'Draft';
   // A kept status: away and back to the same telescope and address.
   render(away);
@@ -859,4 +894,529 @@ async function checkCopySettingsButton(st) {
   closeCopyForm();
   copyAssert(document.activeElement === $('tab-copy'), 'focus did not go to the tab: ' + document.activeElement?.id);
   $('telescope-to').hidden = $('s-change').disabled = false;
+}
+
+// Copy settings and the address on this network are unsaved only while
+// they differ from the saved ones as Save sends them; meanwhile the
+// actions that use the saved ones are off, with a note, and the form's tab
+// is marked.
+async function checkUnsaved(st) {
+  copyFixture(st, st.unlocked);
+  copyRender(st.after);
+  selectTab('copy');
+  const saved = copySaved, waits = () => ['c-start', 'c-check', 'c-pbtn'].every(id => $(id).disabled && $(id).getAttribute('aria-describedby').split(' ').includes('c-wait'));
+  openCopyForm($('s-change'));
+  copyAssert(!copyDirty() && !$('c-start').disabled && $('c-wait').hidden && $('tab-copy-unsaved').hidden && $('c-pbtn').getAttribute('aria-describedby') === 'c-pnote', 'an unedited form is unsaved');
+  const edit = (id, value) => {
+    const was = $(id).value;
+    $(id).value = value;
+    unsavedGuard();
+    const dirty = copyDirty();
+    $(id).value = was;
+    unsavedGuard();
+    return dirty;
+  };
+  // What Save sends as saved isn't unsaved: blank lines, a CR, spaces
+  // around a field, a number's spelling.
+  for (const [id, value] of [['f-ex', 'Video\n\n  \n'], ['f-ex', '\nVideo\r'], ['f-int', ' 05 '], ['f-files', '+4'], ['f-folder', ' ' + saved.folder + ' '], ['f-hist', '  ']]) {
+    copyAssert(!edit(id, value), id + ' ' + JSON.stringify(value) + ' is unsaved');
+  }
+  // Spaces inside a pattern count, as does any other change.
+  for (const [id, value] of [['f-ex', ' Video'], ['f-ex', 'Video\nM 33'], ['f-in', '/My Work/M 33 sub'], ['f-int', '6'], ['f-int', '5.0'], ['f-files', '3'], ['f-folder', saved.folder + '2'], ['f-hist', '/elsewhere']]) {
+    copyAssert(edit(id, value), id + ' ' + JSON.stringify(value) + ' is saved');
+  }
+  $('f-in').value = '/My Work/M 33 sub';
+  unsavedGuard();
+  copyAssert(waits() && $('c-wait').textContent === 'Save or cancel your changes to Copy settings first.' && !$('c-wait').hidden, 'unsaved Copy settings left the actions on');
+  copyAssert(!$('tab-copy-unsaved').hidden && $('tab-copy').getAttribute('aria-describedby') === 'unsaved-note' && $('unsaved-note').textContent === 'Unsaved changes.', 'the Copy tab is not marked');
+  copyAssert(!$('x-unsaved').hidden && !$('b-unsaved').hidden && !$('x-find').disabled && $('x-wait').hidden && $('b-frame').getAttribute('inert') === null, 'Browse and Free up space do not say they use the saved settings');
+  copyAssert(JSON.stringify(unsavedLines()) === '["Copy settings have unsaved changes."]', 'Quit names ' + JSON.stringify(unsavedLines()));
+  // A checkbox counts too; Cancel puts the saved ones back.
+  $('f-in').value = '';
+  $('f-skip').checked = !saved.skip_built_in;
+  unsavedGuard();
+  copyAssert(waits(), 'a checkbox left the actions on');
+  closeCopyForm();
+  copyAssert(!copyDirty() && !$('c-start').disabled && $('c-wait').hidden && $('tab-copy-unsaved').hidden && $('tab-copy').getAttribute('aria-describedby') === null && $('x-unsaved').hidden, 'Cancel left the form unsaved');
+
+  // The address: without a port it is on 445, and as tested it is what
+  // its Test reached.
+  routeChoice = 'lan';
+  controls();
+  const address = state.settings.lan_address;
+  copyAssert(address === '192.0.2.20:445' && !lanDirty() && $('lan-cancel').hidden, 'the saved address is unsaved: ' + address);
+  for (const typed of ['192.0.2.20', ' 192.0.2.20:445 ', '192.0.2.20:0445']) {
+    $('lan-address').value = typed;
+    copyAssert(!lanDirty(), JSON.stringify(typed) + ' is unsaved');
+  }
+  $('lan-address').value = '192.0.2.20';
+  lanReach = {typed: '192.0.2.20', address: '192.0.2.20:4445', ok: true};
+  copyAssert(lanDirty(), 'a Test reaching another port is saved');
+  lanReach = {typed: '192.0.2.20', address, ok: true};
+  copyAssert(!lanDirty(), 'a Test reaching the saved address is unsaved');
+  lanReach = null;
+  // A saved address may be without a port too, as a person wrote it in
+  // the settings file, and is shown as it was saved. A Test of it reaches
+  // it on 445, which is still the saved address; on another port it isn't.
+  for (const [saved, reached] of [['192.0.2.20', '192.0.2.20:445'], ['[2001:db8::20]', '[2001:db8::20]:445'], ['2001:db8::20', '[2001:db8::20]:445']]) {
+    state.settings.lan_address = saved;
+    $('lan-address').value = saved;
+    copyAssert(!lanDirty(), 'the saved ' + JSON.stringify(saved) + ' is unsaved');
+    lanReach = {typed: saved, address: reached, ok: true};
+    unsavedGuard();
+    copyAssert(!lanDirty() && !waits() && $('tab-connection-unsaved').hidden && $('b-wait').hidden, 'a Test reaching ' + reached + ' is saved against the saved ' + JSON.stringify(saved));
+    lanReach.address = reached.replace(':445', ':4445');
+    unsavedGuard();
+    copyAssert(lanDirty() && waits() && !$('tab-connection-unsaved').hidden, 'a Test reaching another port is unsaved against the saved ' + JSON.stringify(saved));
+    lanReach = null;
+    unsavedGuard();
+  }
+  state.settings.lan_address = '192.0.2.20';
+  for (const typed of ['192.0.2.20:445', '192.0.2.20']) {
+    $('lan-address').value = typed;
+    copyAssert(!lanDirty(), JSON.stringify(typed) + ' is unsaved against a saved address without a port');
+  }
+  $('lan-address').value = '192.0.2.20:4445';
+  copyAssert(lanDirty(), 'another port is saved against a saved address without a port');
+  state.settings.lan_address = address;
+  $('lan-address').value = address;
+  $('lan-address').value = '192.0.2.21';
+  $('lan-address').dispatchEvent({type: 'input'});
+  lanResult('Picked Seestar at 192.0.2.21. Test or Save to use it.');
+  copyAssert(lanDirty() && waits() && $('c-wait').textContent === 'Save or cancel the address on the Connection tab first.', 'an unsaved address left Copy on');
+  copyAssert($('x-find').disabled && $('x-find').getAttribute('aria-describedby') === 'x-find-note x-wait' && !$('x-wait').hidden && !$('b-wait').hidden && $('b-frame').getAttribute('inert') === '', 'an unsaved address left Browse or Free up space on');
+  copyAssert(!$('lan-cancel').hidden && !$('tab-connection-unsaved').hidden && $('tab-connection').getAttribute('aria-describedby') === 'unsaved-note', 'the Connection tab is not marked');
+  copyAssert(JSON.stringify(unsavedLines()) === '["The telescope address has unsaved changes."]', 'Quit names ' + JSON.stringify(unsavedLines()));
+  // Cancel puts the saved address back and drops the result it made stale.
+  $('lan-cancel').dispatchEvent({type: 'click'});
+  copyAssert($('lan-address').value === address && !lanDirty() && $('lan-result').textContent === '' && $('lan-cancel').hidden && document.activeElement === $('lan-address'), 'Cancel kept the address');
+  copyAssert(!$('c-start').disabled && !$('x-find').disabled && $('b-frame').getAttribute('inert') === null && $('tab-connection-unsaved').hidden && $('tab-connection').getAttribute('aria-describedby') === null, 'Cancel left the actions off');
+}
+
+// Unsaved edits hold the actions at the point they would ask the server,
+// whatever shows, and a Save under way holds them until its answer is in.
+async function checkUnsavedHolds(st) {
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  let calls = [];
+  const asked = () => calls.map(([action, body]) => action + (body?.action ? ':' + body.action : ''));
+  const record = answer => async (action, body, base) => {
+    calls.push([action, body]);
+    return answer(action, body, base);
+  };
+  const enter = {type: 'keydown', key: 'Enter', preventDefault() {}, currentTarget: $('x-days')};
+  const fresh = () => {
+    copyFixture(st, st.unlocked);
+    copyFilled = false;
+    copyFormOpen = false;
+    copyRender(st.after);
+    selectTab('copy');
+    calls = [];
+    api = record((action, body, base) => base === '/copy/api/' ? st.after : st.unlocked);
+  };
+  const pressAll = async () => {
+    for (const action of ['start', 'check', 'preview']) await press({currentTarget: $('c-start')}, action);
+    $('x-days').dispatchEvent(enter);
+    await freeFind({currentTarget: $('x-find')});
+  };
+
+  // An address edited, then hidden by choosing the account route, or
+  // locked by a run, is still unsaved, and still holds every action.
+  for (const how of ['route', 'busy']) {
+    fresh();
+    routeChoice = 'lan';
+    controls();
+    $('lan-address').value = '192.0.2.21';
+    unsavedGuard();
+    if (how === 'route') {
+      routeChoice = 'account';
+      controls();
+    } else render({...st.unlocked, copy_busy: true});
+    copyAssert(lanDirty() && $('c-pbtn').disabled && $('x-find').disabled && !$('tab-connection-unsaved').hidden && $('b-frame').getAttribute('data-paused') === '', how + ' cleared the unsaved address');
+    await pressAll();
+    copyAssert(!calls.length, how + ': the held actions asked ' + JSON.stringify(asked()));
+    // Resuming reloads a Browse that loaded, and leaves alone a frame
+    // still blank, whose first load of Browse a reload would stop.
+    const loaded = how === 'busy', reloads = [];
+    $('b-frame').contentWindow = {location: {href: loaded ? 'http://127.0.0.1/browse/' : 'about:blank', reload: () => reloads.push(how)}};
+    $('lan-cancel').dispatchEvent({type: 'click'});
+    copyAssert(!lanDirty() && $('b-frame').getAttribute('data-paused') === null, how + ': Cancel kept the address unsaved');
+    copyAssert(reloads.length === (loaded ? 1 : 0), how + ': resuming reloaded Browse ' + reloads.length + ' times');
+    delete $('b-frame').contentWindow;
+  }
+  // Enter in Free up space's days field, with the address unsaved, asks
+  // for no preview of what would be deleted; once it is saved it does.
+  fresh();
+  $('lan-address').value = '192.0.2.21';
+  unsavedGuard();
+  $('x-days').dispatchEvent(enter);
+  copyAssert(!calls.length, 'Enter in the days field asked ' + JSON.stringify(asked()));
+  $('lan-cancel').dispatchEvent({type: 'click'});
+  $('x-days').dispatchEvent(enter);
+  await settle();
+  copyAssert(asked().includes('delete:find'), 'Enter in the days field with the address saved asked ' + JSON.stringify(asked()));
+
+  // Unsaved Copy settings hold Copy's runs; a closed form shows the saved
+  // settings, so a status read refills only a closed one.
+  fresh();
+  openCopyForm($('s-change'));
+  $('f-in').value = 'different';
+  copyRender(st.after);
+  lostLine();
+  unsavedGuard();
+  copyAssert(copyDirty() && $('c-pbtn').disabled && $('f-in').value === 'different', 'a status read lost the edits');
+  calls = [];
+  await pressAll();
+  copyAssert(asked().every(a => a === 'delete:find'), 'unsaved Copy settings let Copy ask ' + JSON.stringify(asked()));
+  // Copying that begins to wait to start as the app opens, with the form
+  // edited, locks it as copying on does and keeps the edits unsaved; once
+  // the wait ends they are there to save.
+  fresh();
+  openCopyForm($('s-change'));
+  $('f-in').value = 'while waiting';
+  copyRender({...st.after, copy: {...st.after.copy, waiting: true}});
+  lostLine();
+  copyAssert($('f-set').disabled && !$('s-locked').hidden && copyDirty() && $('f-in').value === 'while waiting' && !$('tab-copy-unsaved').hidden, 'the wait to start left the form unlocked or lost its edits');
+  copyRender(st.after);
+  lostLine();
+  copyAssert(!$('f-set').disabled && $('s-locked').hidden && copyDirty() && $('f-in').value === 'while waiting', 'the end of the wait left the form locked or lost its edits');
+  // Closed, the form's notice is hidden; Stop copying shows in place of
+  // Start copying, as when copying is on.
+  fresh();
+  copyRender({...st.after, copy: {...st.after.copy, waiting: true, title: 'Copying starts once the connection is ready.'}});
+  lostLine();
+  copyAssert(!copyFormOpen && !$('c-stop').hidden && $('c-start').hidden && !$('c-stop').disabled, 'the wait to start has no Stop copying');
+  calls = [];
+  $('c-stop').dispatchEvent({type: 'click', currentTarget: $('c-stop')});
+  await settle();
+  copyAssert(JSON.stringify(asked()) === '["copy:stop"]', 'Stop copying while waiting asked ' + JSON.stringify(asked()));
+  copyRender(st.after);
+  copyAssert($('c-stop').hidden && !$('c-start').hidden, 'Stop copying stayed after the wait');
+  // Settings saved elsewhere fill a closed form, which stays saved.
+  fresh();
+  copyRender({...st.after, settings: {...st.after.settings, excludes: ['external-change']}});
+  unsavedGuard();
+  copyAssert(!copyFormOpen && $('f-ex').value === 'external-change' && !copyDirty() && !$('c-pbtn').disabled, 'settings saved elsewhere left a closed form unsaved');
+  openCopyForm($('s-change'));
+  $('f-in').value = 'different';
+  unsavedGuard();
+  // A refused Save keeps them unsaved.
+  api = record(async action => {
+    if (action === 'settings') throw {fields: {includes: 'Refused.'}};
+    return st.after;
+  });
+  await copySave();
+  copyAssert(copyDirty() && $('c-pbtn').disabled && !$('tab-copy-unsaved').hidden, 'a refused Save cleared the edits');
+
+  // A Save under way holds the actions and Cancel until its answer is in,
+  // edited back or not; an edit made meanwhile stays, unsaved.
+  for (const during of ['cancel', 'revert', 'edit']) {
+    fresh();
+    openCopyForm($('s-change'));
+    const was = $('f-in').value;
+    $('f-in').value = 'different';
+    unsavedGuard();
+    let finish;
+    api = record((action, body, base) => action === 'settings' ? new Promise(resolve => finish = resolve) : base === '/copy/api/' ? st.after : st.unlocked);
+    const saving = copySave();
+    copyAssert($('f-cancel').disabled && $('c-pbtn').disabled, during + ': Cancel or Preview is on while saving');
+    if (during === 'cancel') closeCopyForm();
+    else $('f-in').value = during === 'revert' ? was : 'second edit';
+    unsavedGuard();
+    calls = calls.filter(([action]) => action === 'settings');
+    await pressAll();
+    copyAssert(copyFormOpen && $('c-pbtn').disabled && JSON.stringify(asked().filter(a => a !== 'delete:find')) === '["settings"]', during + ': while saving, asked ' + JSON.stringify(asked()));
+    finish({...st.saved, settings: {...st.saved.settings, includes: ['different']}});
+    await saving;
+    if (during === 'edit') copyAssert(copyFormOpen && $('f-in').value === 'second edit' && copyDirty() && $('c-pbtn').disabled, 'Save replaced the edit made while it was saving');
+    else copyAssert(!$('f-cancel').disabled && !copySaving, during + ': the Save stayed under way');
+  }
+
+  // Taking the address's folder waits for unsaved Copy settings too, and
+  // leaves their form open.
+  fresh();
+  copyRender({...st.after, telescope: {...st.after.telescope, offer: {name: 'synthetic', folder: copySaved.folder, token: 'offer'}}});
+  copyAssert(!$('s-offer').hidden, 'no offer shown');
+  openCopyForm($('s-change'));
+  $('f-in').value = 'only this';
+  unsavedGuard();
+  calls = [];
+  // Asked while its button shows as on, say from a stale render.
+  $('s-adopt').disabled = false;
+  await copyAdopt();
+  copyAssert(!calls.length && copyFormOpen && $('f-in').value === 'only this' && copyDirty(), 'taking the folder asked ' + JSON.stringify(asked()) + ' or hid the form');
+  unsavedGuard();
+  copyAssert($('s-adopt').disabled && !$('s-wait').hidden && $('s-wait').textContent === 'Save or cancel your changes to Copy settings first.' && $('s-adopt').getAttribute('aria-describedby') === 's-wait', 'taking the folder does not say it waits');
+
+  // Taking the folder, under way, locks the form and holds its Save, as a
+  // status read comes; untouched, the form closes once it is taken, but
+  // an edit made meanwhile stays, unsaved, in the open form, as it does
+  // when taking it is refused.
+  for (const outcome of ['untouched', 'taken', 'refused']) {
+    fresh();
+    copyRender({...st.after, telescope: {...st.after.telescope, offer: {name: 'synthetic', folder: copySaved.folder, token: 'offer'}}});
+    let finish, fail;
+    api = record((action, body, base) => action === 'adopt' ? new Promise((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    }) : base === '/copy/api/' ? st.after : st.unlocked);
+    unsavedGuard();
+    copyAssert(!$('s-adopt').disabled, outcome + ': the folder cannot be taken');
+    const adopting = copyAdopt();
+    openCopyForm($('s-change'));
+    copyAssert($('f-set').disabled, outcome + ': the form opened to edits while taking the folder');
+    copyRender(st.after);
+    lostLine();
+    copyAssert($('f-set').disabled, outcome + ': a status read unlocked the form while taking the folder');
+    if (outcome !== 'untouched') $('f-in').value = 'during adoption';
+    unsavedGuard();
+    await copySave();
+    copyAssert(!asked().includes('settings'), outcome + ': Save asked while taking the folder');
+    if (outcome === 'refused') fail({error: 'Refused.'});
+    else finish(st.saved);
+    await adopting;
+    if (outcome === 'untouched') copyAssert(!copyFormOpen && !copyDirty(), 'taking the folder left the untouched form open');
+    else copyAssert(copyFormOpen && copyDirty() && $('f-in').value === 'during adoption' && !$('f-set').disabled && !$('tab-copy-unsaved').hidden, outcome + ': taking the folder lost the edit made meanwhile');
+  }
+
+  // A held action with focus passes it to its note; one without keeps
+  // focus where it is.
+  fresh();
+  openCopyForm($('s-change'));
+  $('c-pbtn').focus();
+  $('f-in').value = 'focus';
+  unsavedGuard();
+  copyAssert(document.activeElement === $('c-wait') && $('c-wait').getAttribute('tabindex') === '-1', 'focus stayed on the held Preview');
+  closeCopyForm();
+  $('x-days').focus();
+  $('lan-address').value = '192.0.2.21';
+  unsavedGuard();
+  copyAssert(document.activeElement === $('x-days'), 'focus moved off the days field');
+  $('x-find').disabled = false;
+  $('lan-cancel').dispatchEvent({type: 'click'});
+  $('x-find').focus();
+  $('lan-address').value = '192.0.2.21';
+  unsavedGuard();
+  copyAssert(document.activeElement === $('x-wait'), 'focus stayed on the held Find');
+
+  // First setup: the settings the form was set up with are its baseline,
+  // so an untouched form is saved and an edited one isn't, as it is for
+  // another telescope with no folder saved.
+  copyFixture(st, st.unlocked);
+  copyFilled = false;
+  copySaved = null;
+  copyRender(st.before);
+  copyAssert(copyFormOpen && !copyDirty() && $('tab-copy-unsaved').hidden, 'the untouched setup form is unsaved');
+  $('f-in').value = 'new pattern';
+  unsavedGuard();
+  copyAssert(copyDirty() && !$('tab-copy-unsaved').hidden && JSON.stringify(unsavedLines()) === '["Copy settings have unsaved changes."]', 'first setup edits are not unsaved');
+  copyRender({...st.before, telescope: {...st.before.telescope, id: 'another', key: 'serial:SYNTH0009'}, settings: {...st.before.settings, folder: '/synthetic/Another'}});
+  copyAssert(copyFormOpen && copyDirty() && $('f-in').value === 'new pattern', 'another telescope lost the setup edits');
+  $('f-in').value = st.before.settings.includes.join('\n');
+  unsavedGuard();
+  copyAssert(!copyDirty() && $('f-folder').value === '/synthetic/Another', 'another telescope with no folder is unsaved untouched');
+  // Its set up form closes when it is saved elsewhere, untouched, but not
+  // with edits.
+  $('f-in').value = 'kept';
+  copyRender({...st.after, telescope: {...st.after.telescope, id: 'third'}});
+  copyAssert(copyFormOpen && $('f-in').value === 'kept' && copyDirty(), 'a set up telescope closed a form with edits');
+}
+
+// A status read that answers after a Save or adoption is dropped, so an
+// edit back to the settings before it stays unsaved, and holds Preview.
+async function checkCopyStatusOrder(st) {
+  const newer = {...st.after, settings: {...st.after.settings, includes: ['newly-saved']}};
+  for (const how of ['save', 'adopt']) {
+    copyFixture(st, st.unlocked);
+    copyFilled = false;
+    copyFormOpen = false;
+    copyRender(how === 'save' ? st.after : {...st.after, telescope: {...st.after.telescope, offer: {name: 'synthetic', folder: newer.settings.folder, token: 'offer'}}});
+    selectTab('copy');
+    if (how === 'save') openCopyForm($('s-change'));
+    unsavedGuard();
+    copyAssert(!$(how === 'save' ? 'f-save' : 's-adopt').disabled, how + ' is off');
+    let finishOld, finishSaved, reads = 0;
+    api = action => {
+      if (action === 'settings' || action === 'adopt') return new Promise(resolve => finishSaved = resolve);
+      if (action === 'status') return ++reads === 1 ? new Promise(resolve => finishOld = resolve) : Promise.resolve(newer);
+      throw new Error(action);
+    };
+    // A status read begun before the Save or adoption answers after it.
+    const reading = copyRefresh();
+    let saving;
+    if (how === 'save') {
+      $('f-in').value = 'newly-saved';
+      unsavedGuard();
+      saving = copySave();
+    } else saving = copyAdopt();
+    finishSaved({settings: newer.settings});
+    await saving;
+    // An edit back to the old settings is unsaved against the new ones.
+    openCopyForm($('s-change'));
+    $('f-in').value = st.after.settings.includes.join('\n');
+    unsavedGuard();
+    finishOld(st.after);
+    await reading;
+    copyAssert(JSON.stringify(copyBase.includes) === '["newly-saved"]' && copyDirty() && !$('tab-copy-unsaved').hidden, how + ': the older status replaced the saved settings: ' + JSON.stringify(copyBase.includes));
+    const calls = [];
+    api = (action, body) => {
+      calls.push([action, body]);
+      return Promise.resolve(st.after.copy);
+    };
+    await press({currentTarget: $('c-pbtn')}, 'preview');
+    copyAssert($('c-pbtn').disabled && !calls.length, how + ': Preview asked with the settings unsaved: ' + JSON.stringify(calls));
+  }
+}
+
+// A Save or the address's folder taken, under way, counts as unsaved for
+// quitting and closing the tab, the form edited back to the old settings
+// included, until its answer is in; the form stays as editable as it was.
+async function checkSaveUnderWayUnsaved(st) {
+  const offer = {...st.after, telescope: {...st.after.telescope, offer: {name: 'synthetic', folder: st.after.settings.folder, token: 'offer'}}};
+  for (const how of ['save', 'adopt']) {
+    copyFixture(st, st.unlocked);
+    copyFilled = false;
+    copyFormOpen = false;
+    copyRender(how === 'save' ? st.after : offer);
+    selectTab('copy');
+    let finish;
+    api = action => action === 'settings' || action === 'adopt' ? new Promise(resolve => finish = resolve) : Promise.resolve(st.after);
+    let saving;
+    if (how === 'save') {
+      openCopyForm($('s-change'));
+      $('f-in').value = 'being-saved';
+      unsavedGuard();
+      saving = copySave();
+      $('f-in').value = st.after.settings.includes.join('\n');
+      unsavedGuard();
+      copyAssert(!$('f-in').disabled && !copyDirty(), 'save: the form was locked, or the edit back unsaved');
+    } else saving = copyAdopt();
+    copyAssert(!$('tab-copy-unsaved').hidden && $('tab-copy').getAttribute('aria-describedby') === 'unsaved-note' && JSON.stringify(unsavedLines()) === '["Copy settings have unsaved changes."]', how + ': quitting under way sees nothing unsaved: ' + JSON.stringify(unsavedLines()));
+    // Alone, the page's Quit asks first.
+    const asked = [];
+    let shown = false;
+    act = action => asked.push(action);
+    $('q-confirm').showModal = () => shown = true;
+    $('quit').dispatchEvent({type: 'click'});
+    copyAssert(shown && $('q-cbody').textContent === 'Copy settings have unsaved changes. Quitting discards them.' && !asked.length, how + ': Quit asked nothing: ' + JSON.stringify(asked));
+    finish({settings: st.after.settings});
+    await saving;
+    copyAssert($('tab-copy-unsaved').hidden && !unsavedLines().length, how + ': still unsaved once saved');
+  }
+}
+
+// A refused Save leaves a status read begun before it to show, and the
+// form unsaved; a read after a Save, of another telescope, shows that
+// telescope's settings.
+async function checkCopyStatusAfterSave(st) {
+  copyFixture(st, st.unlocked);
+  copyFilled = false;
+  copyFormOpen = false;
+  copyRender(st.after);
+  openCopyForm($('s-change'));
+  let finish, refuse;
+  const next = {...st.after, copy: {...st.after.copy, title: 'after the refused Save'}};
+  api = action => action === 'status' ? new Promise(resolve => finish = resolve) : new Promise((_, reject) => refuse = reject);
+  const reading = copyRefresh();
+  $('f-in').value = 'draft';
+  unsavedGuard();
+  const saving = copySave();
+  refuse({error: 'save refused'});
+  await saving;
+  finish(next);
+  await reading;
+  copyAssert(copyStatus.copy.title === next.copy.title && copyDirty() && !$('tab-copy-unsaved').hidden, 'a refused Save dropped the status read, or the edit');
+
+  copyFixture(st, st.unlocked);
+  copyFilled = false;
+  copyFormOpen = false;
+  copyRender(st.after);
+  openCopyForm($('s-change'));
+  let finishOld, finishSaved, reads = 0;
+  const newer = {...st.after, settings: {...st.after.settings, includes: ['newly-saved']}};
+  const changed = {...newer, telescope: {...newer.telescope, id: 'changed-telescope'}, settings: {...newer.settings, folder: '/synthetic/changed'}};
+  api = action => action === 'settings' ? new Promise(resolve => finishSaved = resolve) : ++reads === 1 ? new Promise(resolve => finishOld = resolve) : Promise.resolve(changed);
+  const old = copyRefresh();
+  $('f-in').value = 'newly-saved';
+  unsavedGuard();
+  const saved = copySave();
+  association++;
+  finishSaved({settings: newer.settings});
+  await saved;
+  finishOld(st.after);
+  await old;
+  copyAssert(copyTelescope === 'changed-telescope' && copySaved.folder === '/synthetic/changed' && $('f-folder').value === '/synthetic/changed', 'the read after the Save, of another telescope, was dropped');
+}
+
+// A Save or the address's folder taken whose answer is lost, as a dropped
+// connection or a reply not read, may have saved: the form stays unsaved
+// and the actions wait, a status read begun before it is dropped, and a
+// read begun since sets what the form is unsaved against, the edit made
+// meanwhile kept. A refusal is no such doubt.
+async function checkLostSaveAnswer(st) {
+  const settle = async () => {for (let i = 0; i < 20; i++) await Promise.resolve();};
+  const offer = {...st.after, telescope: {...st.after.telescope, offer: {name: 'synthetic', folder: st.after.settings.folder, token: 'offer'}}};
+  const saved = {...st.after, settings: {...st.after.settings, includes: ['being-saved']}};
+  for (const how of ['save', 'adopt']) {
+    copyFixture(st, st.unlocked);
+    copyFilled = false;
+    copyFormOpen = false;
+    copyRender(how === 'save' ? st.after : offer);
+    selectTab('copy');
+    unsavedGuard();
+    let fail, finishOld, finishNew, reads = 0;
+    api = action => action === 'settings' || action === 'adopt' ? new Promise((_, reject) => fail = reject) : ++reads === 1 ? new Promise(resolve => finishOld = resolve) : new Promise(resolve => finishNew = resolve);
+    const old = copyRefresh();
+    let saving;
+    if (how === 'save') {
+      openCopyForm($('s-change'));
+      $('f-in').value = 'being-saved';
+      unsavedGuard();
+      saving = copySave();
+      $('f-in').value = st.after.settings.includes.join('\n');
+      unsavedGuard();
+      fail(new TypeError('Failed to fetch'));
+    } else {
+      saving = copyAdopt();
+      fail(new SyntaxError('Unexpected end of JSON input'));
+    }
+    await saving;
+    const unsure = () => !$('tab-copy-unsaved').hidden && JSON.stringify(unsavedLines()) === '["Copy settings have unsaved changes."]' && !$('c-wait').hidden && $('c-start').disabled;
+    copyAssert(!copySaving && !copyAdopting && unsure(), how + ': a lost answer left the form saved against the old settings');
+    const said = how === 'save' ? [$('f-saved'), "Couldn't hear back from the save. Your changes may not have been saved; the app is checking."] : [$('s-offer-result'), "Couldn't hear back from the save. The settings may not have been saved; the app is checking."];
+    copyAssert(said[0].textContent === said[1], how + ': a lost answer said ' + said[0].textContent);
+    // A start pressed meanwhile, as a key does, waits too.
+    const pressedApi = api, asked = [];
+    api = (action, ...rest) => (asked.push(action), pressedApi(action, ...rest));
+    await press({currentTarget: $('c-start')}, 'start');
+    api = pressedApi;
+    copyAssert(!asked.length, how + ': a start ran on the old settings: ' + JSON.stringify(asked));
+    finishOld(st.after);
+    await old;
+    copyAssert(unsure(), how + ': a status read begun before the lost answer settled it');
+    if (how === 'save') {
+      finishNew(saved);
+      await settle();
+      copyAssert(copyBase.includes[0] === 'being-saved' && $('f-in').value === '' && copyDirty() && !$('tab-copy-unsaved').hidden, 'save: the read since the lost answer was not what the form is unsaved against, or the edit was lost');
+    } else {
+      finishNew(st.after);
+      await settle();
+      copyAssert($('tab-copy-unsaved').hidden && !unsavedLines().length && $('c-wait').hidden, 'adopt: the read since the lost answer left the form unsaved');
+    }
+  }
+  // Refused, nothing was saved: the form is as unsaved as it is.
+  copyFixture(st, st.unlocked);
+  copyFilled = false;
+  copyFormOpen = false;
+  copyRender(st.after);
+  openCopyForm($('s-change'));
+  api = action => action === 'settings' ? Promise.reject({error: 'save refused'}) : new Promise(() => {});
+  $('f-in').value = 'refused';
+  unsavedGuard();
+  await copySave();
+  $('f-in').value = st.after.settings.includes.join('\n');
+  unsavedGuard();
+  copyAssert($('tab-copy-unsaved').hidden && !unsavedLines().length, 'a refused Save left the form unsaved');
+  copyAssert($('f-saved').textContent === 'save refused', 'a refused Save said ' + $('f-saved').textContent);
 }

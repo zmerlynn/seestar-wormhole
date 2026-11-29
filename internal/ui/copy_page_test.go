@@ -121,3 +121,41 @@ func TestTelescopeReturnPage(t *testing.T) {
 func TestCopySettingsButtonPage(t *testing.T) {
 	runPageRegression(t, "copy-page-test.js", "checkCopySettingsButton("+copyPageStatuses(t)+")")
 }
+
+// Unsaved Copy settings or an unsaved address turn off the actions that
+// would use the saved ones, with a note, and mark their tab, until they
+// match again or Cancel puts them back.
+func TestUnsavedPage(t *testing.T) {
+	runPageRegression(t, "copy-page-test.js", "checkUnsaved("+copyPageStatuses(t)+")")
+}
+
+// Unsaved edits hold the actions where they would ask the server, whether
+// the form shows, is locked or is a first setup, and so does a Save under
+// way; a held action with focus passes it to its note.
+func TestUnsavedHoldsPage(t *testing.T) {
+	runPageRegression(t, "copy-page-test.js", "checkUnsavedHolds("+copyPageStatuses(t)+")")
+}
+
+// A Copy status read begun before a Save or adoption, answered after
+// it, doesn't put back the settings from before it.
+func TestCopyStatusOrderPage(t *testing.T) {
+	runPageRegression(t, "copy-page-test.js", "checkCopyStatusOrder("+copyPageStatuses(t)+")")
+}
+
+// A Save or adoption under way is unsaved for quitting and closing the
+// tab, an edit back to the old settings included.
+func TestSaveUnderWayUnsavedPage(t *testing.T) {
+	runPageRegression(t, "copy-page-test.js", "checkSaveUnderWayUnsaved("+copyPageStatuses(t)+")")
+}
+
+// A refused Save drops no status read, and a read after a Save of
+// another telescope shows its settings.
+func TestCopyStatusAfterSavePage(t *testing.T) {
+	runPageRegression(t, "copy-page-test.js", "checkCopyStatusAfterSave("+copyPageStatuses(t)+")")
+}
+
+// A Save or adoption whose answer is lost keeps the form unsaved until a
+// status read begun since says what is saved; a refusal doesn't.
+func TestLostSaveAnswerPage(t *testing.T) {
+	runPageRegression(t, "copy-page-test.js", "checkLostSaveAnswer("+copyPageStatuses(t)+")")
+}

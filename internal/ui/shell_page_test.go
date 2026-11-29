@@ -62,6 +62,18 @@ func TestShellClose(t *testing.T) { runShellRegression(t, "checkClose()") }
 // Quitting confirms once while any tab copies.
 func TestShellQuit(t *testing.T) { runShellRegression(t, "checkQuit()") }
 
+// A tab with unsaved edits asks before it closes or the app quits, naming
+// the form.
+func TestShellUnsaved(t *testing.T) { runShellRegression(t, "checkUnsaved()") }
+
+// With nothing unsaved or copying, the window's ask says so, and a
+// page's Quit quits at once.
+func TestShellSavedQuit(t *testing.T) { runShellRegression(t, "checkSavedQuit()") }
+
+// A tab's close answered after the window's ask leaves the window's
+// confirmation to it, shown or still being judged.
+func TestShellLateTabClose(t *testing.T) { runShellRegression(t, "checkLateTabClose()") }
+
 // Ctrl+Tab and Ctrl+Shift+Tab switch tabs, from the shell or a page, and
 // the tab list's arrows move within it.
 func TestShellSwitchKeys(t *testing.T) { runShellRegression(t, "checkSwitchKeys()") }

@@ -394,7 +394,7 @@ func runUIPresented(ctx context.Context, root string, out, logs io.Writer, run r
 	httpServer := newHTTPServer(a)
 	done := make(chan error, 1)
 	go func() { done <- httpServer.Serve(listener) }()
-	shell := &windowShell{live: func(mark time.Time) bool { return a.live(mark, 2*time.Second) }, confirm: a.confirmQuit}
+	shell := a.windowShell()
 	windowCtx, windowDone := context.WithCancel(context.WithValue(context.WithValue(context.Background(), versionKey{}, a.version), windowShellKey{}, shell))
 	defer windowDone()
 	cleanupDone := make(chan struct{})
@@ -425,4 +425,14 @@ func runUIPresented(ctx context.Context, root string, out, logs io.Writer, run r
 	}
 	<-cleanupDone
 	return err
+}
+
+// windowShell is the app's shell page as its window asks of it. A quit
+// waits on the shell's judgment of a fresh ask for less than the shell
+// has to answer, so that a shell slowed by the wait still answers before
+// the window quits for want of one.
+func (a *app) windowShell() *windowShell {
+	return &windowShell{live: func(mark time.Time) bool { return a.live(mark, 2*time.Second) }, ask: func() (int64, bool) { return a.askClose(3 * time.Second) },
+		settle: func(ctx context.Context, id int64) bool { return a.settleClose(ctx, id, 2*time.Second, 3*time.Second) },
+		judged: func(id int64, fresh bool) bool { return a.judged(id, judgeWait(fresh, time.Second)) }}
 }

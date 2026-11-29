@@ -207,7 +207,9 @@ function render(data) {
 
 // load shows folder p. focus, for a navigation the user asked for, moves
 // focus to the folder's own breadcrumb, since the link they used is gone.
+// The app pauses it while the address is unsaved; the view shown stays.
 async function load(p, focus) {
+  if (window.frameElement?.hasAttribute('data-paused')) return;
   const mine = ++generation;
   if (loading) loading.abort();
   loading = new AbortController();
