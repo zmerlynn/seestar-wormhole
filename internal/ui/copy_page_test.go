@@ -153,3 +153,9 @@ func TestSaveUnderWayUnsavedPage(t *testing.T) {
 func TestCopyStatusAfterSavePage(t *testing.T) {
 	runPageRegression(t, "copy-page-test.js", "checkCopyStatusAfterSave("+copyPageStatuses(t)+")")
 }
+
+// A Save or adoption whose answer is lost keeps the form unsaved until a
+// status read begun since says what is saved; a refusal doesn't.
+func TestLostSaveAnswerPage(t *testing.T) {
+	runPageRegression(t, "copy-page-test.js", "checkLostSaveAnswer("+copyPageStatuses(t)+")")
+}

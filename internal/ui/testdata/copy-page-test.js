@@ -1287,3 +1287,72 @@ async function checkCopyStatusAfterSave(st) {
   await old;
   copyAssert(copyTelescope === 'changed-telescope' && copySaved.folder === '/synthetic/changed' && $('f-folder').value === '/synthetic/changed', 'the read after the Save, of another telescope, was dropped');
 }
+
+// A Save or the address's folder taken whose answer is lost, as a dropped
+// connection or a reply not read, may have saved: the form stays unsaved
+// and the actions wait, a status read begun before it is dropped, and a
+// read begun since sets what the form is unsaved against, the edit made
+// meanwhile kept. A refusal is no such doubt.
+async function checkLostSaveAnswer(st) {
+  const settle = async () => {for (let i = 0; i < 20; i++) await Promise.resolve();};
+  const offer = {...st.after, telescope: {...st.after.telescope, offer: {name: 'synthetic', folder: st.after.settings.folder, token: 'offer'}}};
+  const saved = {...st.after, settings: {...st.after.settings, includes: ['being-saved']}};
+  for (const how of ['save', 'adopt']) {
+    copyFixture(st, st.unlocked);
+    copyFilled = false;
+    copyFormOpen = false;
+    copyRender(how === 'save' ? st.after : offer);
+    selectTab('copy');
+    unsavedGuard();
+    let fail, finishOld, finishNew, reads = 0;
+    api = action => action === 'settings' || action === 'adopt' ? new Promise((_, reject) => fail = reject) : ++reads === 1 ? new Promise(resolve => finishOld = resolve) : new Promise(resolve => finishNew = resolve);
+    const old = copyRefresh();
+    let saving;
+    if (how === 'save') {
+      openCopyForm($('s-change'));
+      $('f-in').value = 'being-saved';
+      unsavedGuard();
+      saving = copySave();
+      $('f-in').value = st.after.settings.includes.join('\n');
+      unsavedGuard();
+      fail(new TypeError('Failed to fetch'));
+    } else {
+      saving = copyAdopt();
+      fail(new SyntaxError('Unexpected end of JSON input'));
+    }
+    await saving;
+    const unsure = () => !$('tab-copy-unsaved').hidden && JSON.stringify(unsavedLines()) === '["Copy settings have unsaved changes."]' && !$('c-wait').hidden && $('c-start').disabled;
+    copyAssert(!copySaving && !copyAdopting && unsure(), how + ': a lost answer left the form saved against the old settings');
+    // A start pressed meanwhile, as a key does, waits too.
+    const pressedApi = api, asked = [];
+    api = (action, ...rest) => (asked.push(action), pressedApi(action, ...rest));
+    await press({currentTarget: $('c-start')}, 'start');
+    api = pressedApi;
+    copyAssert(!asked.length, how + ': a start ran on the old settings: ' + JSON.stringify(asked));
+    finishOld(st.after);
+    await old;
+    copyAssert(unsure(), how + ': a status read begun before the lost answer settled it');
+    if (how === 'save') {
+      finishNew(saved);
+      await settle();
+      copyAssert(copyBase.includes[0] === 'being-saved' && $('f-in').value === '' && copyDirty() && !$('tab-copy-unsaved').hidden, 'save: the read since the lost answer was not what the form is unsaved against, or the edit was lost');
+    } else {
+      finishNew(st.after);
+      await settle();
+      copyAssert($('tab-copy-unsaved').hidden && !unsavedLines().length && $('c-wait').hidden, 'adopt: the read since the lost answer left the form unsaved');
+    }
+  }
+  // Refused, nothing was saved: the form is as unsaved as it is.
+  copyFixture(st, st.unlocked);
+  copyFilled = false;
+  copyFormOpen = false;
+  copyRender(st.after);
+  openCopyForm($('s-change'));
+  api = action => action === 'settings' ? Promise.reject({error: 'save refused'}) : new Promise(() => {});
+  $('f-in').value = 'refused';
+  unsavedGuard();
+  await copySave();
+  $('f-in').value = st.after.settings.includes.join('\n');
+  unsavedGuard();
+  copyAssert($('tab-copy-unsaved').hidden && !unsavedLines().length, 'a refused Save left the form unsaved');
+}

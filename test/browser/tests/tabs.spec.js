@@ -417,6 +417,66 @@ test("a Copy Save under way is unsaved for the window's ask, its form edited bac
   expect(app.child.exitCode).toBe(null);
 });
 
+test("a Copy Save whose answer is lost stays unsaved for the window's ask and the tab's close, its form edited back to the old settings", async ({ page, startApp }) => {
+  const app = await startApp({ 'config.json': lan('127.0.0.1:1'), 'copy.json': (folder) => ({ version: 1, folder }) });
+  await openShell(page, app);
+  const profile = frameOf(page, 1);
+  await profile.getByRole('tab', { name: 'Copy', exact: true }).click();
+  await profile.locator('#s-change').click();
+  // The Save is written, then its connection drops; status reads are held
+  // until the end.
+  let release, written, resume;
+  const gate = new Promise((resolve) => release = resolve), saved = new Promise((resolve) => written = resolve);
+  const statusGate = new Promise((resolve) => resume = resolve);
+  await page.route('**/copy/api/status', async (route) => {
+    await statusGate;
+    await route.continue();
+  });
+  await page.route('**/copy/api/settings', async (route) => {
+    await route.fetch();
+    written();
+    await gate;
+    await route.abort('connectionreset');
+  });
+  const closes = [];
+  page.on('request', (r) => {
+    if (r.url().endsWith('/api/tabs/close')) closes.push(r.url());
+  });
+  try {
+    await profile.getByLabel('Leave out', { exact: true }).fill('being-saved');
+    await profile.locator('#f-save').click();
+    await saved;
+    await profile.getByLabel('Leave out', { exact: true }).fill('');
+    release();
+    const frame = page.frames().find((f) => f.url().includes('/p/1/'));
+    await expect.poll(() => frame.evaluate(() => copySaving)).toBe(false);
+    expect(JSON.parse(fs.readFileSync(app.copyFile, 'utf8')).excludes).toEqual(['being-saved']);
+    await expect(profile.locator('#f-saved')).toHaveText("Couldn't save settings. Your changes have not been saved. Try saving again.");
+    await expect(profile.locator('#tab-copy-unsaved')).toBeVisible();
+    await expect(profile.locator('#c-wait')).toBeVisible();
+    await page.evaluate(() => window.confirmQuit(1));
+    await expect(page.locator('#k-cbody')).toHaveText('Copy settings have unsaved changes. Quitting discards them.');
+    expect(await page.evaluate(() => said)).toBe('shown');
+    await page.locator('#k-ccancel').click();
+    await page.getByRole('button', { name: 'Close Default' }).click();
+    await expect(page.locator('#k-confirm')).toBeVisible();
+    await expect(page.locator('#k-cgo')).toHaveText('Close and quit');
+    await page.locator('#k-ccancel').click();
+    expect(closes).toEqual([]);
+  } finally {
+    release();
+    resume();
+  }
+  // Read since, the saved settings are what the edit back is unsaved
+  // against.
+  const frame = page.frames().find((f) => f.url().includes('/p/1/'));
+  await expect.poll(() => frame.evaluate(() => copyBase.excludes.join())).toBe('being-saved');
+  await expect(profile.locator('#tab-copy-unsaved')).toBeVisible();
+  await expect(profile.getByLabel('Leave out', { exact: true })).toHaveValue('');
+  expect(closes).toEqual([]);
+  expect(app.child.exitCode).toBe(null);
+});
+
 test("with nothing to ask, the window's ask says so and shows nothing", async ({ page, startApp }) => {
   const app = await startApp({ 'config.json': lan() });
   await openShell(page, app);

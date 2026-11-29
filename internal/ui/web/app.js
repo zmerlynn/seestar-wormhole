@@ -881,10 +881,23 @@ const reachCopy = {
 // copyBase is what the form is unsaved against: the saved settings, or,
 // until a Save, the ones the server set the form up with. copySaving is
 // that a Save is under way, and copyAdopting that taking the address's
-// folder is. copySaves counts the Saves and adoptions that succeeded: a
-// status read begun before one may show the settings from before it.
+// folder is. copySaves counts the Saves and adoptions that succeeded, or
+// whose answer was lost: a status read begun before one may show the
+// settings from before it. copyUnsure is that one's answer was lost, so
+// it may have saved: until a status read begun since shows the saved
+// settings, the form counts as unsaved and the actions wait.
 let copyStatus = null, copySaved = null, copyHistory = '', copyFormOpen = false, copyFilled = false;
-let copyBase = null, copySaving = false, copyAdopting = false, copySaves = 0;
+let copyBase = null, copySaving = false, copyAdopting = false, copySaves = 0, copyUnsure = false;
+// copyAnswerLost is whether a Save or adoption's error is its answer lost,
+// as a connection dropped or a reply not read, rather than a refusal.
+const copyAnswerLost = e => e instanceof Error || e?.code === 'controls';
+// copyLostAnswer marks a Save or adoption's outcome unknown, and reads the
+// status again to learn it.
+function copyLostAnswer() {
+  copySaves++;
+  copyUnsure = true;
+  void copyRefresh();
+}
 // copyOpener is the control that opened the form, which takes focus back
 // when it closes; copyLockAsked, that the status line's folder asked for
 // the form while copying, which opens it once copying stops.
@@ -1182,6 +1195,7 @@ async function copySave() {
         showErrors(e.fields).focus();
         return;
       }
+      if (copyAnswerLost(e)) copyLostAnswer();
       showErrors({});
       result('f-saved', e?.error || "Couldn't save settings. Your changes have not been saved. Try saving again.", 'err');
       // Focus brings the answer into view, below the form.
@@ -1190,6 +1204,7 @@ async function copySave() {
     }
     showErrors({});
     copySaves++;
+    copyUnsure = false;
     copySaved = copyBase = data.settings;
     // Edits made while it was saving stay in the open form, unsaved.
     const later = JSON.stringify(copyInput()) !== JSON.stringify(sent);
@@ -1232,6 +1247,7 @@ async function copyAdopt() {
     // The offer shown: an acceptance of an offer gone or changed is refused.
     const data = await api('adopt', {token: copyStatus?.telescope?.offer?.token || ''}, '/copy/api/');
     copySaves++;
+    copyUnsure = false;
     copySaved = copyBase = data.settings;
     const later = draft() !== sent;
     if (!later) {
@@ -1243,6 +1259,7 @@ async function copyAdopt() {
     result('f-saved', 'Settings saved.', 'ok');
     if (!later) focusOpener();
   } catch (e) {
+    if (copyAnswerLost(e)) copyLostAnswer();
     result('s-offer-result', e?.error || "Couldn't save settings. Try again.", 'err');
     $('s-offer-result').focus();
   } finally {
@@ -1801,15 +1818,15 @@ function lanDirty() {
 }
 // copyHeld and lanHeld: the actions that use the saved Copy settings, or
 // the saved address, wait for a Save or Cancel, and for a Save under way.
-const copyHeld = () => copyDirty() || copySaving || lanDirty();
+const copyHeld = () => copyDirty() || copySaving || copyUnsure || lanDirty();
 const lanHeld = () => lanDirty();
 const copyWait = 'Save or cancel your changes to Copy settings first.';
 const lanWait = 'Save or cancel the address on the Connection tab first.';
 // copyUnsaved is whether quitting or closing the tab may lose Copy
 // settings: a Save or the address's folder taken, under way, counts, as
 // it may yet save settings other than the form's, an edit back to the
-// old ones included.
-const copyUnsaved = () => copyDirty() || copySaving || copyAdopting;
+// old ones included, and so does one whose answer was lost.
+const copyUnsaved = () => copyDirty() || copySaving || copyAdopting || copyUnsure;
 // unsavedLines names the unsaved edits, for Quit and closing a tab.
 function unsavedLines() {
   return [copyUnsaved() && 'Copy settings have unsaved changes.', lanDirty() && 'The telescope address has unsaved changes.'].filter(Boolean);
@@ -1835,7 +1852,7 @@ function hold(id, off, note) {
 // are lost, and paused keeps it from loading.
 function unsavedGuard() {
   const copy = copyDirty(), lan = lanDirty(), old = stale();
-  const wait = [lan && lanWait, (copy || copySaving) && copyWait].filter(Boolean).join(' ');
+  const wait = [lan && lanWait, (copy || copySaving || copyUnsure) && copyWait].filter(Boolean).join(' ');
   for (const id of ['c-wait', 's-wait']) {
     put(id, wait);
     $(id).hidden = !wait;
@@ -1881,14 +1898,14 @@ function lanCancel() {
 // copyRefresh reads copy's status; a failure leaves the last one shown,
 // since the wormhole's own poll reports a lost server. The header takes
 // it only if the app's status hasn't changed while it was read. A read
-// begun before a Save or adoption that succeeded is dropped; the read
-// after it shows the new settings.
+// begun before a Save or adoption that succeeded, or whose answer was
+// lost, is dropped; the read after it shows the saved settings.
 async function copyRefresh() {
   const seen = association, saves = copySaves;
   try {
     const c = await api('status', undefined, '/copy/api/');
     if (saves !== copySaves) return;
-    copyLost = copyOld = false;
+    copyLost = copyOld = copyUnsure = false;
     copyRender(c, seen);
   } catch (_) {
     copyLost = true;
