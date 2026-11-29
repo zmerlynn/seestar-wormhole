@@ -339,6 +339,42 @@ test("the window's ask to quit is judged as the page is, an edit just made inclu
   expect(app.child.exitCode).toBe(null);
 });
 
+test("a tab's close answered after the window's ask leaves the window's confirmation, and closes no tab", async ({ page, startApp }) => {
+  const app = await startApp({ 'config.json': lan() });
+  addGarden(app);
+  await openShell(page, app);
+  await page.getByRole('button', { name: 'Open a profile' }).click();
+  await row(page, 'Garden').click();
+  await expect(frameOf(page, 2).locator('#quit')).toBeEnabled();
+  await ptab(page, 'Default').click();
+  await frameOf(page, 1).locator('#lan-address').fill('127.0.0.1:1');
+  // The tab's close, as its × asks it, waits for the tabs as the window
+  // asks.
+  let release, received, first = true;
+  const gate = new Promise((resolve) => release = resolve), entered = new Promise((resolve) => received = resolve);
+  await page.route(tabsAsk, async (route) => {
+    if (!first) return route.continue();
+    first = false;
+    const response = await route.fetch();
+    received();
+    await gate;
+    await route.fulfill({ response });
+  });
+  const closing = page.evaluate(() => askClose('/p/1/'));
+  await entered;
+  await page.evaluate(() => window.confirmQuit(1));
+  await expect(page.locator('#k-ctitle')).toHaveText('Quit seestar-wormhole?');
+  const canceled = page.waitForRequest((r) => tabsAsk.test(r.url()) && asked(r) === 'canceled');
+  release();
+  await closing;
+  await expect(page.locator('#k-ctitle')).toHaveText('Quit seestar-wormhole?');
+  await expect(page.locator('#k-cgo')).toHaveText('Quit');
+  await page.locator('#k-ccancel').click();
+  expect(new URL((await canceled).url()).searchParams.get('canceled')).toBe('1');
+  await expect(page.locator('#profile-tabs').getByRole('tab')).toHaveCount(2);
+  expect(app.child.exitCode).toBe(null);
+});
+
 test("with nothing to ask, the window's ask says so and shows nothing", async ({ page, startApp }) => {
   const app = await startApp({ 'config.json': lan() });
   await openShell(page, app);
