@@ -16,6 +16,8 @@ const menu = (page) => page.locator('#a-dialog');
 const row = (page, name) => page.locator('#a-list button', { hasText: name });
 const ptab = (page, name) => page.locator('#profile-tabs').getByRole('tab', { name });
 const frameOf = (page, n) => page.frameLocator('#pframe-' + n);
+// tabsAsk matches the shell's asks for the tabs, each with its query.
+const tabsAsk = /\/api\/tabs(\?|$)/;
 
 // openShell loads the shell and waits for Default's page in its tab.
 async function openShell(page, app) {
@@ -174,7 +176,7 @@ test('the quit dialog keeps focus before the user acts', async ({ page, startApp
   await openShell(page, app);
   await expect(frameOf(page, 1).locator('#start')).toBeFocused();
   // Default answers as copying, without a telescope to copy from.
-  await page.route('**/api/tabs', async (route) => {
+  await page.route(tabsAsk, async (route) => {
     const response = await route.fetch();
     const v = await response.json();
     v.tabs[0].copying = true;
@@ -245,7 +247,7 @@ test('a profile opened while the last close asks keeps the app and shows it', as
   const app = await startApp();
   await openShell(page, app);
   // Default answers as connected, without a telescope to connect to.
-  await page.route('**/api/tabs', async (route) => {
+  await page.route(tabsAsk, async (route) => {
     const response = await route.fetch();
     const v = await response.json();
     for (const t of v.tabs) t.active = true;
@@ -253,7 +255,7 @@ test('a profile opened while the last close asks keeps the app and shows it', as
   });
   await page.getByRole('button', { name: 'Close Default' }).click();
   await expect(page.locator('#k-confirm')).toBeVisible();
-  await page.unroute('**/api/tabs');
+  await page.unroute(tabsAsk);
   await expect(page.locator('#k-cgo')).toHaveText('Close and quit');
 
   // A launch of Garden asks the app to open it meanwhile.
@@ -301,5 +303,24 @@ test('Quit and closing a tab ask first while its page has unsaved changes', asyn
   await frameOf(page, 1).locator('#lan-cancel').click();
   await page.getByRole('button', { name: 'Close Default' }).click();
   await expect(page.locator('#profile-tabs').getByRole('tab')).toHaveCount(1);
+  expect(app.child.exitCode).toBe(null);
+});
+
+test("the window's ask to quit is taken up once its confirmation shows, and Cancel is done with it", async ({ page, startApp }) => {
+  const app = await startApp({ 'config.json': lan() });
+  await openShell(page, app);
+  await frameOf(page, 1).locator('#lan-address').fill('127.0.0.1:1');
+  await expect(frameOf(page, 1).locator('#lan-cancel')).toBeVisible();
+  let took;
+  const shown = new Promise((resolve) => (took = resolve));
+  await page.route(/\/api\/tabs\?.*[?&]ask=1(&|$)/, async (route) => {
+    took(await page.locator('#k-confirm').evaluate((e) => e.open));
+    await route.continue();
+  });
+  await page.evaluate(() => window.confirmQuit(1));
+  expect(await shown).toBe(true);
+  const done = page.waitForRequest((r) => /\/api\/tabs\?.*[?&]done=1(&|$)/.test(r.url()));
+  await page.locator('#k-ccancel').click();
+  await done;
   expect(app.child.exitCode).toBe(null);
 });

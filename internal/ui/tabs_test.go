@@ -1019,8 +1019,10 @@ func TestTabsPortGate(t *testing.T) {
 	<-held
 }
 
-// The shell's poll says whether a tab has unsaved edits, and which ask to
-// quit it takes up; a later poll without one keeps the last.
+// The shell's poll says whether a tab has unsaved edits, unless a newer
+// poll said otherwise first, and which ask to quit it took up and is
+// done with; a later poll without one keeps the last. A shell gone quiet
+// is heard whatever its numbering.
 func TestTabsPollReportsShell(t *testing.T) {
 	a := &app{host: "127.0.0.1:1", token: "synthetic-token"}
 	poll := func(query string) {
@@ -1032,13 +1034,22 @@ func TestTabsPollReportsShell(t *testing.T) {
 			t.Fatalf("tabs%s: %d", query, w.Code)
 		}
 	}
-	poll("?unsaved=1&ask=2")
-	if !a.unsaved.Load() || a.answered.Load() != 2 || !a.took(2, 0) || a.took(3, 0) {
-		t.Fatalf("unsaved %v, answered %d", a.unsaved.Load(), a.answered.Load())
+	poll("?seq=5&unsaved=1&ask=2&done=1")
+	if !a.unsaved.Load() || a.answered.Load() != 2 || a.retired.Load() != 1 || !a.took(2, 0) || a.took(3, 0) {
+		t.Fatalf("unsaved %v, answered %d, retired %d", a.unsaved.Load(), a.answered.Load(), a.retired.Load())
 	}
-	poll("?ask=1")
-	poll("")
-	if a.unsaved.Load() || a.answered.Load() != 2 {
-		t.Fatalf("unsaved %v, answered %d", a.unsaved.Load(), a.answered.Load())
+	poll("?seq=4&ask=1")
+	poll("?seq=5")
+	if !a.unsaved.Load() || a.answered.Load() != 2 {
+		t.Fatalf("an older poll was heard: unsaved %v, answered %d", a.unsaved.Load(), a.answered.Load())
+	}
+	poll("?seq=6")
+	if a.unsaved.Load() || a.answered.Load() != 2 || a.retired.Load() != 1 {
+		t.Fatalf("unsaved %v, answered %d, retired %d", a.unsaved.Load(), a.answered.Load(), a.retired.Load())
+	}
+	a.seen.Store(time.Now().Add(-4 * time.Second).UnixNano())
+	poll("?seq=1&unsaved=1")
+	if !a.unsaved.Load() {
+		t.Fatal("a reloaded shell wasn't heard")
 	}
 }

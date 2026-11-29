@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -74,12 +75,17 @@ type app struct {
 	activate func()
 	// seen is when the shell last asked for the tabs, in Unix
 	// nanoseconds: an activation reloads the window only when it isn't
-	// live. unsaved is whether that ask said a tab has unsaved edits,
-	// which only its page sees; answered is the last ask to quit the
-	// shell took up.
+	// live. The shell numbers its asks, reported the newest's, and says in
+	// each whether a tab has unsaved edits, which only its page sees:
+	// unsaved is what the newest said. answered is the last ask to quit
+	// the shell took up, by showing its confirmation; retired the last it
+	// is done with, its confirmation canceled.
 	seen     atomic.Int64
+	reports  sync.Mutex
+	reported int64
 	unsaved  atomic.Bool
 	answered atomic.Int64
+	retired  atomic.Int64
 }
 
 // tab is an open profile: its folder, held by its ui.lock, and the
@@ -447,9 +453,30 @@ func (a *app) live(mark time.Time, wait time.Duration) bool {
 }
 
 // took is whether the shell took up the ask to quit numbered ask, waiting
-// up to wait for it to: it says so as it asks for the tabs.
+// up to wait for it to: it says so as it asks for the tabs once its
+// confirmation shows, or quits.
 func (a *app) took(ask int64, wait time.Duration) bool {
-	return holdsWithin(wait, func() bool { return a.answered.Load() >= ask })
+	return holdsWithin(wait, func() bool { return a.quitting.Load() || a.answered.Load() >= ask })
+}
+
+// held waits while the shell shows its confirmation of the ask to quit
+// numbered ask, for as long as the user likes: true once it is done
+// with it, quitting or canceled, or ctx ends; false once the shell hasn't
+// asked for the tabs for quiet, as one that crashed or was navigated away
+// with its confirmation showing.
+func (a *app) held(ctx context.Context, ask int64, quiet time.Duration) bool {
+	for {
+		switch {
+		case ctx.Err() != nil || a.quitting.Load() || a.retired.Load() >= ask:
+			return true
+		case time.Since(time.Unix(0, a.seen.Load())) >= quiet:
+			return false
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // holdsWithin is whether done holds, waiting up to wait for it to.
@@ -463,6 +490,30 @@ func holdsWithin(wait time.Duration, done func() bool) bool {
 			return false
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// report takes what the shell said as it asked for the tabs: whether a
+// tab has unsaved edits, unless a newer ask said otherwise first, and the
+// asks to quit it took up and is done with. A shell that went quiet, as
+// one reloaded, is heard whatever its numbering.
+func (a *app) report(q url.Values) {
+	seq, _ := strconv.ParseInt(q.Get("seq"), 10, 64)
+	a.reports.Lock()
+	if seq > a.reported || time.Since(time.Unix(0, a.seen.Load())) >= 3*time.Second {
+		a.reported = seq
+		a.unsaved.Store(q.Has("unsaved"))
+		a.seen.Store(time.Now().UnixNano())
+	}
+	a.reports.Unlock()
+	raise(&a.answered, q.Get("ask"))
+	raise(&a.retired, q.Get("done"))
+}
+
+// raise sets n to the number s, if it is larger.
+func raise(n *atomic.Int64, s string) {
+	v, err := strconv.ParseInt(s, 10, 64)
+	for old := n.Load(); err == nil && v > old && !n.CompareAndSwap(old, v); old = n.Load() {
 	}
 }
 
@@ -591,15 +642,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.URL.Path == "/api/tabs" {
-			// The shell says whether a tab has unsaved edits, and which
-			// ask to quit, if any, it is taking up.
-			q := r.URL.Query()
-			a.unsaved.Store(q.Has("unsaved"))
-			if ask, err := strconv.ParseInt(q.Get("ask"), 10, 64); err == nil {
-				for old := a.answered.Load(); ask > old && !a.answered.CompareAndSwap(old, ask); old = a.answered.Load() {
-				}
-			}
-			a.seen.Store(time.Now().UnixNano())
+			a.report(r.URL.Query())
 			localhttp.Respond(w, http.StatusOK, a.tabsView())
 			return
 		}

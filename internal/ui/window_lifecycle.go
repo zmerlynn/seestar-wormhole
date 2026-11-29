@@ -24,12 +24,14 @@ type windowCallbacks struct {
 
 // windowShell is what the window asks the app of the shell page it shows:
 // whether the shell asked for its tabs since a time, waiting briefly for
-// it to, whether quitting asks the shell to confirm first, and whether
-// the shell took up an ask to, waiting briefly for it to.
+// it to, whether quitting asks the shell to confirm first, whether the
+// shell took up an ask to, waiting briefly for it to, and whether it was
+// done with that ask before it went quiet, waiting as long as it shows.
 type windowShell struct {
 	live    func(time.Time) bool
 	confirm func() bool
 	took    func(ask int64) bool
+	held    func(ctx context.Context, ask int64) bool
 }
 
 type windowShellKey struct{}
@@ -55,16 +57,17 @@ func runWindow(ctx context.Context, url string, quit func(), activate <-chan str
 	var asks atomic.Int64
 	// ask asks the shell to confirm quitting, when it should: the shell
 	// then quits, or doesn't. A shell that doesn't take the ask up soon,
-	// as one that crashed or was navigated away, doesn't hold quitting
-	// up; one that did may show its confirmation as long as it likes.
+	// or goes quiet with its confirmation showing, as one that crashed or
+	// was navigated away, doesn't hold quitting up; a live one may show
+	// its confirmation as long as it likes.
 	ask := func() bool {
-		if ctx.Err() != nil || shell == nil || shell.confirm == nil || shell.took == nil || actions.exec == nil || !shell.confirm() {
+		if ctx.Err() != nil || shell == nil || shell.confirm == nil || shell.took == nil || shell.held == nil || actions.exec == nil || !shell.confirm() {
 			return false
 		}
 		n := asks.Add(1)
 		actions.exec(confirmQuitJS(n))
 		go func() {
-			if !shell.took(n) {
+			if !shell.took(n) || !shell.held(ctx, n) {
 				quit()
 			}
 		}()

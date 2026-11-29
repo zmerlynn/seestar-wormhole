@@ -395,7 +395,8 @@ func runUIPresented(ctx context.Context, root string, out, logs io.Writer, run r
 	done := make(chan error, 1)
 	go func() { done <- httpServer.Serve(listener) }()
 	shell := &windowShell{live: func(mark time.Time) bool { return a.live(mark, 2*time.Second) }, confirm: a.confirmQuit,
-		took: func(ask int64) bool { return a.took(ask, 2*time.Second) }}
+		took: func(ask int64) bool { return a.took(ask, 2*time.Second) },
+		held: func(ctx context.Context, ask int64) bool { return a.held(ctx, ask, 3*time.Second) }}
 	windowCtx, windowDone := context.WithCancel(context.WithValue(context.WithValue(context.Background(), versionKey{}, a.version), windowShellKey{}, shell))
 	defer windowDone()
 	cleanupDone := make(chan struct{})

@@ -261,14 +261,18 @@ async function poll() {
 }
 // Each ask says whether a tab has unsaved edits, so that the window's
 // close asks this page to confirm only then, or while a tab copies, and
-// which of the window's asks to quit, ask, this page is taking up, so
-// that one it never takes up doesn't hold quitting up.
-async function refresh(ask) {
+// numbered, so that an older ask arriving late doesn't undo a newer.
+// It says too which of the window's asks to quit this page took up,
+// asking, its confirmation showing, so that one it never shows doesn't
+// hold quitting up, and the last it is done with, done, canceled.
+let seq = 0, asking = 0, done = 0;
+async function refresh() {
   const g = ++generation;
-  const query = [tabs.some(t => unsavedOf(t.path).length) && 'unsaved=1', ask && 'ask=' + ask].filter(Boolean);
+  seq = Math.max(seq + 1, Date.now());
+  const query = ['seq=' + seq, tabs.some(t => unsavedOf(t.path).length) && 'unsaved=1', asking && 'ask=' + asking, done && 'done=' + done].filter(Boolean);
   let v;
   try {
-    v = await api('tabs' + (query.length ? '?' + query.join('&') : ''));
+    v = await api('tabs?' + query.join('&'));
   } catch (e) {
     if (!ended && g === generation) note(e.message || lostCopy);
     return null;
@@ -344,13 +348,18 @@ function newProfile() {
 }
 // The confirmation: closing a tab that is copying or connected, or
 // quitting while any tab copies. go is what its button does.
+// The window's ask to quit, ask, is taken up once its confirmation shows.
 let confirmed = null;
-function confirmWith(title, body, button, go) {
+function confirmWith(title, body, button, go, ask) {
   text('k-ctitle', title);
   text('k-cbody', body);
   text('k-cgo', button);
   confirmed = go;
   $('k-confirm').showModal();
+  if (ask) {
+    asking = Math.max(asking, ask);
+    refresh();
+  }
 }
 // askClose closes a tab, confirming first if its profile is copying, has
 // a run active or has unsaved edits. Closing the last tab quits the app.
@@ -398,7 +407,7 @@ async function closeTab(path) {
 // unsaved edits, named by tab when there are several. The window's close,
 // numbered ask, and each page's Quit come here.
 async function confirmQuit(ask) {
-  const v = await refresh(ask), open = v?.tabs || tabs;
+  const v = await refresh(), open = v?.tabs || tabs;
   const copying = open.filter(t => t.copying).map(t => t.label);
   const unsaved = open.flatMap(t => unsavedOf(t.path, open.length > 1 ? t.label : ''));
   if (!copying.length && !unsaved.length) {
@@ -407,7 +416,7 @@ async function confirmQuit(ask) {
   }
   const says = copying.length ? [copying.join(' and ') + (copying.length > 1 ? ' are' : ' is') + ' copying.'] : [];
   const does = copying.length ? series(['stops copying and every connection', ...(unsaved.length ? ['discards the unsaved changes'] : [])]) : 'discards them';
-  confirmWith('Quit seestar-wormhole?', [...says, ...unsaved].join(' ') + ' Quitting ' + does + '.', 'Quit', quit);
+  confirmWith('Quit seestar-wormhole?', [...says, ...unsaved].join(' ') + ' Quitting ' + does + '.', 'Quit', quit, ask);
 }
 async function quit() {
   try {
@@ -424,8 +433,10 @@ function end() {
   note('');
   $('ended').hidden = false;
 }
-// The window's close asks confirmQuit by name.
+// The window's close asks confirmQuit by name; a page whose unsaved
+// edits change says so at once, so that a close just after is asked.
 window.confirmQuit = confirmQuit;
+window.unsavedChanged = () => refresh();
 $('add').addEventListener('click', openMenu);
 $('a-cancel').addEventListener('click', () => $('a-dialog').close());
 $('a-back').addEventListener('click', () => $('a-dialog').close());
@@ -438,13 +449,22 @@ $('a-dialog').addEventListener('close', () => {
   if (menuBack?.isConnected && document.activeElement === document.body) menuBack.focus();
   menuBack = null;
 });
+// Going on, the window's ask stays taken up: Quit ends it, or the page
+// goes quiet. Canceled, this page is done with it.
 $('k-cgo').addEventListener('click', () => {
   const go = confirmed;
+  confirmed = null;
+  asking = 0;
   $('k-confirm').close();
   go?.();
 });
 $('k-ccancel').addEventListener('click', () => $('k-confirm').close());
 $('k-confirm').addEventListener('close', () => {
+  if (confirmed && asking) {
+    done = Math.max(done, asking);
+    asking = 0;
+    refresh();
+  }
   confirmed = null;
 });
 document.addEventListener('keydown', switchKey);
