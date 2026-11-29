@@ -878,7 +878,12 @@ const reachCopy = {
 };
 // The last copy status, the saved copy settings (null until saved), the
 // saved folder's history file, and whether Change… has the form open.
+// copyBase is what the form is unsaved against: the saved settings, or,
+// until a Save, the ones the server set the form up with. copySaving is
+// that a Save is under way, and copyAdopting that taking the address's
+// folder is.
 let copyStatus = null, copySaved = null, copyHistory = '', copyFormOpen = false, copyFilled = false;
+let copyBase = null, copySaving = false, copyAdopting = false;
 // copyOpener is the control that opened the form, which takes focus back
 // when it closes; copyLockAsked, that the status line's folder asked for
 // the form while copying, which opens it once copying stops.
@@ -944,7 +949,7 @@ function browseFrame() {
   if (!state?.copy_unlocked) return;
   $('b-frame').hidden = false;
   const view = copyStatus?.browse_view;
-  if ($('b-frame').src && (view === browseView || currentTab !== 'browse') || lanDirty()) return;
+  if ($('b-frame').src && (view === browseView || currentTab !== 'browse') || lanHeld()) return;
   browseView = view;
   $('b-frame').src = 'browse/';
 }
@@ -1138,6 +1143,7 @@ function focusOpener() {
   opener.focus();
 }
 function closeCopyForm() {
+  if (copySaving) return;
   copyLockAsked = false;
   copyFormOpen = false;
   if (copySaved) copyFill(copySaved);
@@ -1152,13 +1158,18 @@ async function copySave() {
   const button = $('f-save');
   if (button.disabled || stale()) return;
   button.disabled = true;
+  // Until its answer is in, the actions wait and Cancel is off: the Save
+  // may still change what they would use.
+  copySaving = true;
+  unsavedGuard();
   const first = !copySaved;
   result('f-saved', '');
   result('h-result', '');
   try {
     let data;
+    const sent = copyInput();
     try {
-      data = await api('settings', copyInput(), '/copy/api/');
+      data = await api('settings', sent, '/copy/api/');
     } catch (e) {
       if (e?.fields) {
         showErrors(e.fields).focus();
@@ -1171,34 +1182,41 @@ async function copySave() {
       return;
     }
     showErrors({});
-    copySaved = data.settings;
-    copyFill(copySaved);
-    copyFormOpen = false;
+    copySaved = copyBase = data.settings;
+    // Edits made while it was saving stay in the open form, unsaved.
+    const later = JSON.stringify(copyInput()) !== JSON.stringify(sent);
+    if (!later) {
+      copyFill(copySaved);
+      copyFormOpen = false;
+    }
     renderSetup();
     // The first Save doesn't start copying; the notice above Start copying
     // says it is the next step, and takes focus so it is read.
     copyNext = first;
     await copyRefresh();
-    if (first) $('c-next').focus();
+    if (later) result('f-saved', 'Settings saved.', 'ok');
+    else if (first) $('c-next').focus();
     else {
       result('f-saved', 'Settings saved.', 'ok');
       focusOpener();
     }
   } finally {
     button.disabled = false;
+    copySaving = false;
+    unsavedGuard();
   }
 }
 // copyAdopt gives this telescope the folder saved for its address, as the
 // offer above the form says.
 async function copyAdopt() {
   const button = $('s-adopt');
-  if (button.disabled || stale()) return;
-  button.disabled = true;
+  if (button.disabled || stale() || copyHeld() || copyAdopting) return;
+  button.disabled = copyAdopting = true;
   result('s-offer-result', '');
   try {
     // The offer shown: an acceptance of an offer gone or changed is refused.
     const data = await api('adopt', {token: copyStatus?.telescope?.offer?.token || ''}, '/copy/api/');
-    copySaved = data.settings;
+    copySaved = copyBase = data.settings;
     $('f-folder').value = data.settings.folder;
     showErrors({});
     copyFormOpen = false;
@@ -1209,7 +1227,7 @@ async function copyAdopt() {
     result('s-offer-result', e?.error || "Couldn't save settings. Try again.", 'err');
     $('s-offer-result').focus();
   } finally {
-    button.disabled = false;
+    button.disabled = copyAdopting = false;
   }
 }
 // copyChoose shows the window's folder picker for a folder field, the
@@ -1371,7 +1389,7 @@ async function copyAction(action) {
   }
 }
 async function press(event, action) {
-  if (stale()) return;
+  if (stale() || ['start', 'check', 'preview'].includes(action) && copyHeld()) return;
   pressed = event.currentTarget;
   await copyAction(action);
 }
@@ -1596,7 +1614,7 @@ async function freePress(event, body) {
   await freeAction(body);
 }
 function freeFind(event) {
-  if (lanDirty()) return;
+  if (lanHeld()) return;
   return freePress(event, {
     action: 'find', days: $('x-days').value, trust: $('x-proof').value === 'state', ignore: $('x-proof').value === 'none',
     free_excludes: lines($('x-ex').value), free_includes: lines($('x-in').value)
@@ -1668,18 +1686,24 @@ function copyRender(c, seen = association) {
   if (!copyFilled) {
     copyFilled = true;
     put('f-builtin', c.default_excludes.join(' · '));
-    copyFill(c.settings);
+    copyFill(copyBase = c.settings);
     freeFill(c.settings);
   } else if (c.telescope && c.telescope.id !== copyTelescope) {
     // Another telescope: the folder field shows its folder, or the one
     // suggested for it. The settings all telescopes share stay as edited.
     $('f-folder').value = c.settings.folder;
+    copyBase = copySaved || {...copyBase, folder: c.settings.folder};
     showErrors({});
     // A form open only because the last telescope had no folder closes,
-    // and one the last telescope's folder asked for doesn't open.
-    if (c.set_up && !wasSetUp) copyFormOpen = false;
+    // unless it has unsaved edits, and one the last telescope's folder
+    // asked for doesn't open.
+    if (c.set_up && !wasSetUp && !copyDirty()) copyFormOpen = false;
     copyLockAsked = false;
   }
+  if (copySaved) copyBase = copySaved;
+  // A closed form has no edits: it shows the saved settings, as saved
+  // since, here or elsewhere.
+  if (copySaved && !copyFormOpen && copyDirty()) copyFill(copySaved);
   copyTelescope = c.telescope ? c.telescope.id : null;
   renderSetup();
   renderCopy(c.copy);
@@ -1718,16 +1742,17 @@ function lostLine() {
   clearable();
   unsavedGuard();
 }
-// Unsaved edits: the open Copy settings form, or the address on this
-// network, differing from what is saved, compared as Save sends them:
-// fields trimmed, numbers as numbers, and pattern lines without the blank
-// ones Save drops. Edited back to the saved value, a form is not unsaved.
+// Unsaved edits: the Copy settings form, or the address on this network,
+// differing from what is saved, compared as Save sends them: fields
+// trimmed, numbers as numbers, and pattern lines without the blank ones
+// Save drops. Edited back to the saved value, a form is not unsaved. A
+// form hidden or locked keeps its edits, and stays unsaved.
 const patternLines = value => lines(value).map(l => l.replace(/\r$/, '')).filter(l => l.trim());
 const wholeNumber = value => /^[+-]?\d+$/.test(value.trim()) ? String(Number(value.trim())) : value;
 const sameLines = (a, b) => a.length === b.length && a.every((l, i) => l === b[i]);
 function copyDirty() {
-  const s = copySaved;
-  if (!s || !copyFormOpen) return false;
+  const s = copyBase;
+  if (!s) return false;
   const v = copyInput();
   return v.folder.trim() !== s.folder || v.history_dir.trim() !== (s.history_dir || '') ||
     wholeNumber(v.interval) !== String(s.interval_minutes) || wholeNumber(v.files_at_once) !== String(s.files_at_once) ||
@@ -1736,10 +1761,9 @@ function copyDirty() {
 }
 // lanDirty is whether the address typed on this network isn't the saved
 // one: the one its last Test reached, which Save saves, or else the
-// address as typed, on 445 without a port. A form locked by a run has
-// none.
+// address as typed, on 445 without a port.
 function lanDirty() {
-  if (routeChoice !== 'lan' || active || state?.copy_busy || !state?.settings) return false;
+  if (!state?.settings) return false;
   const typed = $('lan-address').value.trim(), saved = state.settings.lan_address || '';
   if (!typed || !saved) return typed !== saved;
   if (lanReach?.ok && lanReach.typed === typed) return !sameEndpoint(lanReach.address, saved);
@@ -1747,6 +1771,10 @@ function lanDirty() {
   const bare = !typed.startsWith('[') && typed.indexOf(':') !== typed.lastIndexOf(':');
   return !sameEndpoint(bare ? '[' + typed + ']:445' : typed + port, saved);
 }
+// copyHeld and lanHeld: the actions that use the saved Copy settings, or
+// the saved address, wait for a Save or Cancel, and for a Save under way.
+const copyHeld = () => copyDirty() || copySaving || lanDirty();
+const lanHeld = () => lanDirty();
 const copyWait = 'Save or cancel your changes to Copy settings first.';
 const lanWait = 'Save or cancel the address on the Connection tab first.';
 // unsavedLines names the unsaved edits, for Quit and closing a tab.
@@ -1758,29 +1786,42 @@ function describe(id, ids) {
   if (ids) $(id).setAttribute('aria-describedby', ids);
   else $(id).removeAttribute('aria-describedby');
 }
+// hold turns an action off, or on again; one turned off while it has
+// focus passes focus to its note, which says why, when it shows.
+function hold(id, off, note) {
+  const focused = document.activeElement === $(id) && !$(id).disabled;
+  $(id).disabled = off;
+  if (off && focused && note && !$(note).hidden) $(note).focus();
+}
 // unsavedGuard turns off the actions that would use the saved settings
 // while a form has unsaved edits, says why beside them, and marks the
-// form's tab. Unsaved Copy settings stop Copy's runs, and Browse and Free
-// up space say they use the saved ones; an unsaved address stops all
-// three tabs, Browse's view included: inert keeps it but takes no click,
-// key or focus, as while the controls are lost.
+// form's tab. Unsaved Copy settings stop Copy's runs and taking the
+// address's folder, and Browse and Free up space say they use the saved
+// ones; an unsaved address stops all three tabs, Browse included: inert
+// keeps its view but takes no click, key or focus, as while the controls
+// are lost, and paused keeps it from loading.
 function unsavedGuard() {
   const copy = copyDirty(), lan = lanDirty(), old = stale();
-  const wait = [lan && lanWait, copy && copyWait].filter(Boolean).join(' ');
-  put('c-wait', wait);
-  $('c-wait').hidden = !wait;
-  for (const id of ['c-start', 'c-check', 'c-pbtn']) {
-    $(id).disabled = old || !!wait;
-    describe(id, [id === 'c-pbtn' && 'c-pnote', wait && 'c-wait'].filter(Boolean).join(' '));
+  const wait = [lan && lanWait, (copy || copySaving) && copyWait].filter(Boolean).join(' ');
+  for (const id of ['c-wait', 's-wait']) {
+    put(id, wait);
+    $(id).hidden = !wait;
   }
-  $('x-find').disabled = old || lan;
-  describe('x-find', lan ? 'x-find-note x-wait' : 'x-find-note');
+  for (const id of ['c-start', 'c-check', 'c-pbtn', 's-adopt']) {
+    hold(id, old || !!wait || id === 's-adopt' && copyAdopting, wait && (id === 's-adopt' ? 's-wait' : 'c-wait'));
+    describe(id, [id === 'c-pbtn' && 'c-pnote', wait && (id === 's-adopt' ? 's-wait' : 'c-wait')].filter(Boolean).join(' '));
+  }
   $('x-wait').hidden = $('b-wait').hidden = !lan;
+  hold('x-find', old || lan, lan && 'x-wait');
+  describe('x-find', lan ? 'x-find-note x-wait' : 'x-find-note');
   $('x-unsaved').hidden = $('b-unsaved').hidden = !copy;
   for (const name of ['data-stale', 'inert']) {
     if (controlsLost || lan) $('b-frame').setAttribute(name, '');
     else $('b-frame').removeAttribute(name);
   }
+  if (lan) $('b-frame').setAttribute('data-paused', '');
+  else $('b-frame').removeAttribute('data-paused');
+  $('f-cancel').disabled = copySaving;
   $('lan-cancel').hidden = !lan;
   $('tab-copy-unsaved').hidden = !copy;
   $('tab-connection-unsaved').hidden = !lan;
@@ -1950,7 +1991,11 @@ function projectPicker(s) {
   accountChoices(s);
 }
 function render(s) {
+  // An address saved since, here or elsewhere, fills an address field
+  // with no edits; one with edits keeps them.
+  const lanWas = lanDirty(), lanSavedWas = state?.settings?.lan_address || '';
   state = s;
+  if (!lanWas && s.settings && (s.settings.lan_address || '') !== lanSavedWas) $('lan-address').value = s.settings.lan_address || '';
   const names = JSON.stringify([s.settings?.route, s.telescope_key, s.telescope_name, s.selected_device, !!s.copy_unlocked && !s.copy_refused]);
   if (names !== associated) {
     associated = names;

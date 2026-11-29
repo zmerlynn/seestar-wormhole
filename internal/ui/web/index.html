@@ -130,7 +130,7 @@
 <button type="button" id="c-stop" hidden>Stop copying</button>
 </div>
 <p class="help" id="c-pnote" hidden>Nothing is copied until you start.</p>
-<p class="help" id="c-wait" hidden></p>
+<p class="help" id="c-wait" tabindex="-1" hidden></p>
 <div id="c-preview" hidden>
 <p class="big" id="c-ptitle" tabindex="-1"></p>
 <p class="muted" id="c-ptocopy"></p>
@@ -145,7 +145,7 @@
 <section id="s-box" aria-labelledby="s-title">
 <h2 id="s-title">Copy settings</h2>
 <p id="s-first" class="notice" hidden>Choose the folder for your images, then press Save. Copying starts later, when you press Start copying.</p>
-<div id="s-offer" class="notice" hidden><p id="s-offer-text"></p><p><button type="button" id="s-adopt">Use the address's folder</button></p><p class="result" id="s-offer-result" role="status" tabindex="-1"></p></div>
+<div id="s-offer" class="notice" hidden><p id="s-offer-text"></p><p><button type="button" id="s-adopt">Use the address's folder</button></p><p class="help" id="s-wait" tabindex="-1" hidden></p><p class="result" id="s-offer-result" role="status" tabindex="-1"></p></div>
 <p id="s-line"><span id="s-summary"></span> <button class="small" type="button" id="s-change" aria-expanded="false" aria-controls="copy-form">Change…</button></p>
 <p id="s-locked" class="notice" hidden>Stop copying to change settings. <button class="linkbtn" type="button" id="s-stop">Stop copying</button></p>
 <form id="copy-form" novalidate hidden>
@@ -241,7 +241,7 @@
 <div class="actions">
 <button class="primary" type="button" id="x-find" aria-describedby="x-find-note">Preview what to delete</button>
 <span class="muted" id="x-find-note">Nothing is deleted until you confirm.</span>
-<span class="muted" id="x-wait" hidden>Save or cancel the address on the Connection tab first.</span>
+<span class="muted" id="x-wait" tabindex="-1" hidden>Save or cancel the address on the Connection tab first.</span>
 <button type="button" id="x-cancel">Cancel</button>
 <button class="danger" type="button" id="x-go"></button>
 <button class="linkbtn" type="button" id="x-change">Change options</button>

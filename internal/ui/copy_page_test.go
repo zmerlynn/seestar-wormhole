@@ -128,3 +128,10 @@ func TestCopySettingsButtonPage(t *testing.T) {
 func TestUnsavedPage(t *testing.T) {
 	runPageRegression(t, "copy-page-test.js", "checkUnsaved("+copyPageStatuses(t)+")")
 }
+
+// Unsaved edits hold the actions where they would ask the server, whether
+// the form shows, is locked or is a first setup, and so does a Save under
+// way; a held action with focus passes it to its note.
+func TestUnsavedHoldsPage(t *testing.T) {
+	runPageRegression(t, "copy-page-test.js", "checkUnsavedHolds("+copyPageStatuses(t)+")")
+}
