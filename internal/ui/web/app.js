@@ -1819,8 +1819,13 @@ function unsavedGuard() {
     if (controlsLost || lan) $('b-frame').setAttribute(name, '');
     else $('b-frame').removeAttribute(name);
   }
+  // Browse loads nothing while paused, history and reloads included, and
+  // loads the folder last asked for again once it resumes.
   if (lan) $('b-frame').setAttribute('data-paused', '');
-  else $('b-frame').removeAttribute('data-paused');
+  else if ($('b-frame').getAttribute('data-paused') !== null) {
+    $('b-frame').removeAttribute('data-paused');
+    $('b-frame').contentWindow?.location.reload();
+  }
   $('f-cancel').disabled = copySaving;
   $('lan-cancel').hidden = !lan;
   $('tab-copy-unsaved').hidden = !copy;
