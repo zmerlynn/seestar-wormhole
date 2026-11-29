@@ -448,3 +448,61 @@ async function checkLaunchQuit() {
   } finally {setTimeout = () => {};}
   await settle();
 }
+
+// A tab's close asked before the window's ask, and answered after it,
+// leaves the window's confirmation as it is, whether it shows or is still
+// being judged: it never takes over the confirmation the ask shows.
+async function checkLateTabClose() {
+  const answered = testFetch;
+  // hold holds the next poll for the tabs until let go.
+  let release = null;
+  const hold = () => {
+    testFetch = (url, options) => {
+      if (!url.startsWith('api/tabs') || url.startsWith('api/tabs/')) return answered(url, options);
+      testFetch = answered;
+      return new Promise(resolve => release = () => resolve(answered(url, options)));
+    };
+  };
+  const two = () => {
+    app.tabs = [tabEntry(1, 'Default'), tabEntry(2, 'Garden')];
+    testPages['/p/1/'] = {copyUnsaved: true};
+    testPages['/p/2/'] = {copyUnsaved: true};
+  };
+  two();
+  await refresh();
+  // Shown: the tab's close, answered, changes nothing; Cancel is the
+  // window ask's, and no tab closes.
+  hold();
+  const closing1 = askClose('/p/1/');
+  await settle();
+  await window.confirmQuit(1);
+  await settle();
+  assert($('k-confirm').open && $('k-ctitle').textContent === 'Quit seestar-wormhole?', 'the window asked no confirmation');
+  release();
+  await closing1;
+  await settle();
+  assert($('k-ctitle').textContent === 'Quit seestar-wormhole?' && $('k-cgo').textContent === 'Quit', 'the tab took over the confirmation: ' + $('k-ctitle').textContent);
+  app.polls = [];
+  $('k-ccancel').dispatchEvent({type: 'click'});
+  await settle();
+  assert(JSON.stringify(app.polls.map(p => p.query)) === '["canceled=1"]' && app.tabs.length === 2, 'Cancel: ' + JSON.stringify(app.polls) + ' ' + app.tabs.length);
+  // Judged: the tab's close, answered first, shows nothing; the window's
+  // ask shows its confirmation once judged.
+  two();
+  await refresh();
+  await askClose('/p/2/');
+  assert($('k-confirm').open && $('k-ctitle').textContent === 'Close Garden?', 'the tab asked no confirmation');
+  $('k-ccancel').dispatchEvent({type: 'click'});
+  await settle();
+  hold();
+  const judging = window.confirmQuit(2);
+  await settle();
+  await askClose('/p/1/');
+  assert(!$('k-confirm').open, 'the tab showed its confirmation as the window was judged');
+  release();
+  await judging;
+  await settle();
+  assert($('k-confirm').open && $('k-ctitle').textContent === 'Quit seestar-wormhole?' && app.polls.at(-1).query === 'shown=2', 'the window asked no confirmation: ' + JSON.stringify(app.polls.at(-1)));
+  $('k-ccancel').dispatchEvent({type: 'click'});
+  await settle();
+}

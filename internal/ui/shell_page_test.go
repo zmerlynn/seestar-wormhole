@@ -70,6 +70,10 @@ func TestShellUnsaved(t *testing.T) { runShellRegression(t, "checkUnsaved()") }
 // page's Quit quits at once.
 func TestShellSavedQuit(t *testing.T) { runShellRegression(t, "checkSavedQuit()") }
 
+// A tab's close answered after the window's ask leaves the window's
+// confirmation to it, shown or still being judged.
+func TestShellLateTabClose(t *testing.T) { runShellRegression(t, "checkLateTabClose()") }
+
 // Ctrl+Tab and Ctrl+Shift+Tab switch tabs, from the shell or a page, and
 // the tab list's arrows move within it.
 func TestShellSwitchKeys(t *testing.T) { runShellRegression(t, "checkSwitchKeys()") }

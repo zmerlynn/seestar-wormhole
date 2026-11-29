@@ -263,8 +263,9 @@ async function poll() {
 // closing, numbered by the app: said, clean, that nothing copies or is
 // unsaved, shown, that its confirmation shows, or canceled. The app
 // quits the window if the page says nothing of it soon, or stops saying
-// it shows, as a page reloaded since doesn't.
-let closing = 0, said = '';
+// it shows, as a page reloaded since doesn't. judging is the ask this
+// page is judging, as it reads the tabs.
+let closing = 0, said = '', judging = 0;
 async function refresh() {
   const g = ++generation;
   let v;
@@ -346,8 +347,12 @@ function newProfile() {
 // The confirmation: closing a tab that is copying or connected, or
 // quitting while any tab copies. go is what its button does. For the
 // window's ask to quit numbered id, the app hears it shows once it does.
+// The window's ask, judged or shown, keeps the confirmation: another,
+// asked before it and answered after, as a tab's close, doesn't show, and
+// nor does one asked while another shows.
 let confirmed = null;
 function confirmWith(title, body, button, go, id) {
+  if (!id && (judging || $('k-confirm').open)) return;
   text('k-ctitle', title);
   text('k-cbody', body);
   text('k-cgo', button);
@@ -408,7 +413,9 @@ async function closeTab(path) {
 // Each page's Quit comes here, and the window's close, its ask numbered
 // id, which the app quits once this page says there is nothing to ask.
 async function confirmQuit(id) {
+  if (id) judging = id;
   const v = await refresh(), open = v?.tabs || tabs;
+  if (id && judging === id) judging = 0;
   const copying = open.filter(t => t.copying).map(t => t.label);
   const unsaved = open.flatMap(t => unsavedOf(t.path, open.length > 1 ? t.label : ''));
   if (!copying.length && !unsaved.length) {
