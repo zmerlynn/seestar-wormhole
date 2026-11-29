@@ -272,9 +272,9 @@ saved settings, or from the ones it was set up with before the first Save,
 **Preview**, **Start copying**, **Check now** and **Use the address's
 folder** wait, saying **Save or cancel your changes to Copy settings
 first.** The Copy tab shows a dot for unsaved changes, and Browse and Free
-up space say they use the saved settings. They wait while a Save is under
-way too, and **Cancel** is off until its answer is in; changes made
-meanwhile stay in the form, unsaved. A blank pattern line isn't a change. You can't
+up space say they use the saved settings. The Copy actions also wait
+while a Save is under way, and **Cancel** is off until its answer is in;
+changes made meanwhile stay in the form, unsaved. A blank pattern line isn't a change. You can't
 change the settings while copying runs, and **Copy settings…** is hidden
 then:
 
