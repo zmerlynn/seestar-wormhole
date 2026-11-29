@@ -200,10 +200,19 @@ func runScenario(ctx context.Context, bin, dir, scenario string) error {
 	defer func() { cmd.Process.Kill(); <-done }()
 	waitFile := func(name string) error { return waitExit(ctx, done, name) }
 	// Read only the ephemeral listener address; never log its capability token.
-	if err := waitFile(filepath.Join(root, "ui-runtime.json")); err != nil {
+	runtimeRecord := filepath.Join(root, "ui-runtime.json")
+	if err := waitFile(runtimeRecord); err != nil {
 		return err
 	}
-	b, err := os.ReadFile(filepath.Join(root, "ui-runtime.json"))
+	// On Windows the record can refuse an open for a moment as it is
+	// published: its rename still holds it as the new name shows.
+	var b []byte
+	for try := 0; ; try++ {
+		if b, err = os.ReadFile(runtimeRecord); err == nil || try == 20 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	if err != nil {
 		return err
 	}
