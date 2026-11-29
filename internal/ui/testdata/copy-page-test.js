@@ -926,11 +926,20 @@ async function checkUnsaved(st) {
   copyAssert(!lanDirty(), 'a Test reaching the saved address is unsaved');
   lanReach = null;
   // A saved address may be without a port too, as a person wrote it in
-  // the settings file, and is shown as it was saved.
-  for (const saved of ['192.0.2.20', '[2001:db8::20]', '2001:db8::20']) {
+  // the settings file, and is shown as it was saved. A Test of it reaches
+  // it on 445, which is still the saved address; on another port it isn't.
+  for (const [saved, reached] of [['192.0.2.20', '192.0.2.20:445'], ['[2001:db8::20]', '[2001:db8::20]:445'], ['2001:db8::20', '[2001:db8::20]:445']]) {
     state.settings.lan_address = saved;
     $('lan-address').value = saved;
     copyAssert(!lanDirty(), 'the saved ' + JSON.stringify(saved) + ' is unsaved');
+    lanReach = {typed: saved, address: reached, ok: true};
+    unsavedGuard();
+    copyAssert(!lanDirty() && !waits() && $('tab-connection-unsaved').hidden && $('b-wait').hidden, 'a Test reaching ' + reached + ' is saved against the saved ' + JSON.stringify(saved));
+    lanReach.address = reached.replace(':445', ':4445');
+    unsavedGuard();
+    copyAssert(lanDirty() && waits() && !$('tab-connection-unsaved').hidden, 'a Test reaching another port is unsaved against the saved ' + JSON.stringify(saved));
+    lanReach = null;
+    unsavedGuard();
   }
   state.settings.lan_address = '192.0.2.20';
   for (const typed of ['192.0.2.20:445', '192.0.2.20']) {
