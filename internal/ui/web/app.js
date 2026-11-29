@@ -635,7 +635,7 @@ function connectionLine() {
   let line = 'Loading…', tone = 'off';
   const name = telescopeNameNow();
   if (state?.settings?.route === 'lan' && !active) {
-    const saved = state.settings.lan_address || '', tested = sameEndpoint(lanReach?.address, saved);
+    const saved = state.settings.lan_address || '', tested = isSaved(lanReach?.address, saved);
     if (!saved) line = 'On this network: no telescope saved yet.';
     else if (tested && !lanReach.ok) line = "Can't reach " + (name ? name + ' at ' : '') + saved;
     else line = (name || saved) + ' on this network' + (tested ? ', reachable' : '');
@@ -680,7 +680,7 @@ function telescopeNameNow() {
 // isn't the saved address.
 function lanReached() {
   const telescope = state?.settings?.route === 'lan' ? copyTelescopeNow() : null;
-  const shown = !!telescope?.address && !telescope.address_saved && !sameEndpoint(telescope.address, state.settings.lan_address);
+  const shown = !!telescope?.address && !telescope.address_saved && !isSaved(telescope.address, state.settings.lan_address);
   $('lan-reached').hidden = !shown;
   text('lan-reached', shown ? 'Copy last reached ' + (telescopeNameNow() || 'the telescope') + ' at ' + telescope.address + '.' : '');
 }
@@ -732,6 +732,11 @@ function endpointKey(endpoint) {
 function sameEndpoint(a, b) {
   return !!a && !!b && endpointKey(a) === endpointKey(b);
 }
+// isSaved reports whether endpoint, as reached, is the saved address,
+// which may be without a port, on 445.
+function isSaved(endpoint, saved) {
+  return !!saved && sameEndpoint(endpoint, on445(saved));
+}
 // Test checks that the address answers SMB, as seestar-copy's Test does.
 async function lanTest() {
   if (lanPending) return null;
@@ -754,7 +759,7 @@ async function lanTest() {
     lanReach = {typed, address: r.address, ok: r.ok};
     // Test saves nothing: until Save, the copy tabs use the saved route.
     const saved = state?.settings?.route === 'lan' ? state.settings.lan_address : '';
-    const unsaved = r.ok && !sameEndpoint(r.address, saved) ? ' Save to use this address for Copy, Browse and Free up space.' : '';
+    const unsaved = r.ok && !isSaved(r.address, saved) ? ' Save to use this address for Copy, Browse and Free up space.' : '';
     const t = seen?.telescopes?.[0];
     const named = t ? ' It answered as ' + (t.name || 'a Seestar') + (t.model ? ' (' + t.model + ')' : '') + '.' : '';
     lanResult(r.message + named + unsaved, r.ok ? 'ok' : 'error');
@@ -1896,7 +1901,7 @@ function unsavedGuard() {
 function lanCancel() {
   const saved = state?.settings?.lan_address || '';
   $('lan-address').value = saved;
-  if (!sameEndpoint(lanReach?.address, saved)) lanReach = null;
+  if (!isSaved(lanReach?.address, saved)) lanReach = null;
   lanError('');
   lanResult('');
   controls();

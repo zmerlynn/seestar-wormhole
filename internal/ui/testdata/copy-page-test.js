@@ -621,6 +621,30 @@ async function checkTelescopeLine(st) {
   shows('unreachable', "Can't reach " + name + ' at ' + savedAddress, home, full, 'error');
   render({...st.unlocked, telescope_name: ''});
   shows('unreachable, no name', "Can't reach " + savedAddress, '', '', 'error');
+  // Saved without a port, it is on 445: a Test reaching it there is its
+  // Test, and so is a Cancel's; one on another port isn't.
+  const portless = {...lan, settings: {...lan.settings, lan_address: '192.0.2.20'}};
+  const header = () => $('connection-text').textContent + ' ' + $('connection-dot').getAttribute('data-tone');
+  render(portless);
+  lanReach = {address: '192.0.2.20:445', ok: true};
+  controls();
+  copyAssert(header() === name + ' on this network, reachable on', 'reachable, saved without a port: ' + header());
+  lanReach = {address: '192.0.2.20:445', ok: false};
+  controls();
+  copyAssert(header() === "Can't reach " + name + ' at 192.0.2.20 error', 'unreachable, saved without a port: ' + header());
+  lanReach = {address: '192.0.2.20:4445', ok: true};
+  controls();
+  copyAssert(header() === name + ' on this network off', 'another port, saved without a port: ' + header());
+  // A Test of the saved address says nothing of saving it, and Cancel
+  // keeps its result.
+  $('lan-address').value = '192.0.2.20';
+  const was = api;
+  api = async (action, body, base) => action === 'test' ? {ok: true, address: '192.0.2.20:445', message: 'Reached SMB.'} : {telescopes: []};
+  await lanTest();
+  api = was;
+  copyAssert(/^Reached SMB\./.test($('lan-result').textContent) && !$('lan-result').textContent.includes('Save to use this address'), 'a Test of the address saved without a port says to save it: ' + $('lan-result').textContent);
+  lanCancel();
+  copyAssert(header() === name + ' on this network, reachable on', 'Cancel dropped the Test of the address saved without a port: ' + header());
   render(lan);
   lanReach = null;
   copyRender(notSetUp(lanKey));
@@ -706,6 +730,12 @@ async function checkLANReached(st) {
   // Through the account, there is no address.
   render({...lan, settings: {...lan.settings, route: 'account'}});
   copyAssert(reached() === '', 'shown through the account: ' + reached());
+  // Saved without a port, it is on 445: reached there, it is the saved one.
+  render({...lan, settings: {...lan.settings, lan_address: '192.0.2.20'}});
+  copyRender(at('192.0.2.20:445', false));
+  copyAssert(reached() === '', 'shown for the address saved without a port: ' + reached());
+  copyRender(at('192.0.2.20:4445', false));
+  copyAssert(reached() === 'Copy last reached ' + name + ' at 192.0.2.20:4445.', 'another port, saved without a port: ' + reached());
 }
 
 // Back at a telescope after another route, the header shows nothing of a
