@@ -799,3 +799,27 @@ test('Quit asks first while a form has unsaved changes', async ({ page, startApp
   await page.locator('#q-cgo').click();
   expect(await app.exited).toBe(0);
 });
+
+test('copying that waits to start as the app opens locks the settings until Stop, and nothing is copied after', async ({ page, startApp }) => {
+  // With no address saved, the start waits for one.
+  const app = await startApp(copying(true, ''));
+  await openCopy(page, app.url);
+  await expect(title(page)).toHaveText('Copying starts once the connection is ready.');
+  await page.locator('#s-change').click();
+  await expect(field(page, 'Folder for your images')).toBeDisabled();
+  await expect(page.locator('#s-locked')).toHaveText(/^Stop copying to change settings\./);
+  await page.locator('#s-stop').click();
+  await expect(field(page, 'Folder for your images')).toBeEnabled();
+  await expect(page.locator('#s-locked')).toBeHidden();
+  await expect(title(page)).toHaveText(off);
+  // The address comes, and the start as the app opens doesn't follow it.
+  await tab(page, 'Connection').click();
+  await page.locator('#lan-address').fill(share);
+  await page.locator('#lan-save').click();
+  await expect(page.locator('#lan-cancel')).toBeHidden();
+  await page.waitForTimeout(3000);
+  await tab(page, 'Copy').click();
+  await expect(title(page)).toHaveText(off);
+  await expect(passes(page)).toHaveCount(0);
+  expect(fs.existsSync(path.join(app.folder, 'MyWorks'))).toBe(false);
+});

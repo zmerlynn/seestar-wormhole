@@ -1008,6 +1008,18 @@ async function checkUnsavedHolds(st) {
   calls = [];
   await pressAll();
   copyAssert(asked().every(a => a === 'delete:find'), 'unsaved Copy settings let Copy ask ' + JSON.stringify(asked()));
+  // Copying that begins to wait to start as the app opens, with the form
+  // edited, locks it as copying on does and keeps the edits unsaved; once
+  // the wait ends they are there to save.
+  fresh();
+  openCopyForm($('s-change'));
+  $('f-in').value = 'while waiting';
+  copyRender({...st.after, copy: {...st.after.copy, waiting: true}});
+  lostLine();
+  copyAssert($('f-set').disabled && !$('s-locked').hidden && copyDirty() && $('f-in').value === 'while waiting' && !$('tab-copy-unsaved').hidden, 'the wait to start left the form unlocked or lost its edits');
+  copyRender(st.after);
+  lostLine();
+  copyAssert(!$('f-set').disabled && $('s-locked').hidden && copyDirty() && $('f-in').value === 'while waiting', 'the end of the wait left the form locked or lost its edits');
   // Settings saved elsewhere fill a closed form, which stays saved.
   fresh();
   copyRender({...st.after, settings: {...st.after.settings, excludes: ['external-change']}});
