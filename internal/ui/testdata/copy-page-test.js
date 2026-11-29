@@ -981,8 +981,14 @@ async function checkUnsavedHolds(st) {
     copyAssert(lanDirty() && $('c-pbtn').disabled && $('x-find').disabled && !$('tab-connection-unsaved').hidden && $('b-frame').getAttribute('data-paused') === '', how + ' cleared the unsaved address');
     await pressAll();
     copyAssert(!calls.length, how + ': the held actions asked ' + JSON.stringify(asked()));
+    // Resuming reloads a Browse that loaded, and leaves alone a frame
+    // still blank, whose first load of Browse a reload would stop.
+    const loaded = how === 'busy', reloads = [];
+    $('b-frame').contentWindow = {location: {href: loaded ? 'http://127.0.0.1/browse/' : 'about:blank', reload: () => reloads.push(how)}};
     $('lan-cancel').dispatchEvent({type: 'click'});
     copyAssert(!lanDirty() && $('b-frame').getAttribute('data-paused') === null, how + ': Cancel kept the address unsaved');
+    copyAssert(reloads.length === (loaded ? 1 : 0), how + ': resuming reloaded Browse ' + reloads.length + ' times');
+    delete $('b-frame').contentWindow;
   }
   // Enter in Free up space's days field, with the address unsaved, asks
   // for no preview of what would be deleted; once it is saved it does.

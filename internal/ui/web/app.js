@@ -1870,11 +1870,13 @@ function unsavedGuard() {
     else $('b-frame').removeAttribute(name);
   }
   // Browse loads nothing while paused, history and reloads included, and
-  // loads the folder last asked for again once it resumes.
+  // loads the folder last asked for again once it resumes. A frame still
+  // blank is loading Browse already, and a reload would stop that.
   if (lan) $('b-frame').setAttribute('data-paused', '');
   else if ($('b-frame').getAttribute('data-paused') !== null) {
     $('b-frame').removeAttribute('data-paused');
-    $('b-frame').contentWindow?.location.reload();
+    const shown = $('b-frame').contentWindow;
+    if (shown && shown.location.href !== 'about:blank') shown.location.reload();
   }
   $('f-cancel').disabled = copySaving;
   $('lan-cancel').hidden = !lan;
