@@ -1042,7 +1042,8 @@ for (const outcome of ['taken', 'refused']) {
     await expect(page.locator('#f-folder')).toBeDisabled();
     await expect(field(page, 'Leave out')).toBeDisabled();
     await expect(copySave(page)).toBeDisabled();
-    await expect(page.locator('#tab-copy-unsaved')).toBeHidden();
+    // Under way, it may yet save, so quitting and closing the tab ask.
+    await expect(page.locator('#tab-copy-unsaved')).toBeVisible();
     release();
     if (outcome === 'refused') {
       await expect(page.locator('#s-offer-result')).toHaveText('Refused for this test.');
