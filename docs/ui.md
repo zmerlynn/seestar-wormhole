@@ -82,9 +82,11 @@ only the telescope's files, for Copy, Browse and Free up space.
   the saved route stays.
   While the address differs from the saved one, the Connection tab shows a
   dot for unsaved changes, **Cancel** puts the saved address back, and
-  Copy's **Preview**, **Start copying** and **Check now**, Browse, and
-  **Preview what to delete** wait, saying **Save or cancel the address on
-  the Connection tab first.**
+  Copy's **Preview**, **Start copying** and **Check now**, **Use the
+  address's folder**, Browse, and **Preview what to delete** wait, even
+  with the other route chosen or a run under way, saying **Save or cancel
+  the address on the Connection tab first.** Browse keeps the folder it
+  shows and loads nothing, going back included, until then.
   On a Mac, when nothing answers at the address, Test or Save also says to
   enable seestar-wormhole in System Settings → Privacy & Security → Local
   Network, which macOS may be blocking; see [Local Network access](copying.md#things-to-know).
@@ -266,10 +268,13 @@ them a summary of the settings, such as "Copying to ~/Seestar every 5 min,
 skipping logs and system files." **Copy settings…**, beside **Preview**, and
 **Change…**, after the summary, open the settings; **Cancel** or **Save**
 returns you to the button you pressed. While the form differs from the
-saved settings, **Preview**, **Start copying** and **Check now** wait,
-saying **Save or cancel your changes to Copy settings first.**; the Copy
-tab shows a dot for unsaved changes, and Browse and Free up space say they
-use the saved settings. A blank pattern line isn't a change. You can't
+saved settings, or from the ones it was set up with before the first Save,
+**Preview**, **Start copying**, **Check now** and **Use the address's
+folder** wait, saying **Save or cancel your changes to Copy settings
+first.** The Copy tab shows a dot for unsaved changes, and Browse and Free
+up space say they use the saved settings. They wait while a Save is under
+way too, and **Cancel** is off until its answer is in; changes made
+meanwhile stay in the form, unsaved. A blank pattern line isn't a change. You can't
 change the settings while copying runs, and **Copy settings…** is hidden
 then:
 
