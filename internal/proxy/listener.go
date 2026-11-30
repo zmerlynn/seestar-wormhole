@@ -173,8 +173,13 @@ func Serve(parentCtx context.Context, dialer Dialer, forwards []Forward, maxClie
 						clientLogger = clientLogger.With("channel", channel)
 						clientLogger.Info("channel_open")
 					}
+					// Firmware 10.03 encrypts this port's control messages; see controlGate.
+					var gate *controlGate
+					if f.Port == 4700 {
+						gate = newControlGate(clientLogger)
+					}
 					started := time.Now()
-					result := bridgeReader(local, remote, reader, inspectSite, clientLogger)
+					result := bridgeControl(local, remote, reader, inspectSite, gate, clientLogger)
 					// A sibling session can close its streams before cancellation
 					// reaches our derived context. Check the caller's context too.
 					if parentCtx.Err() != nil || ctx.Err() != nil {
@@ -196,6 +201,12 @@ func bridge(a, b net.Conn, inspectSite bool, logger *slog.Logger) {
 }
 
 func bridgeReader(a, b net.Conn, localReader io.Reader, inspectSite bool, logger *slog.Logger) bridgeResult {
+	return bridgeControl(a, b, localReader, inspectSite, nil, logger)
+}
+
+// bridgeControl is bridgeReader with an optional rpc1 gate, which needs site
+// inspection's framing.
+func bridgeControl(a, b net.Conn, localReader io.Reader, inspectSite bool, gate *controlGate, logger *slog.Logger) bridgeResult {
 	var stopOnce sync.Once
 	result := bridgeResult{reason: "ended"}
 	toLocal, toDevice := &countingWriter{Writer: localSocketWriter{a}}, &countingWriter{Writer: b}
@@ -229,8 +240,12 @@ func bridgeReader(a, b net.Conn, localReader io.Reader, inspectSite bool, logger
 	}
 	copyHalf := func(dst net.Conn, writer *countingWriter, src io.Reader, inspect bool, direction string) {
 		var err error
-		if inspect && inspectSite {
+		if inspect && inspectSite && gate != nil {
+			err = copySite(controlRequestWriter{gate, writer}, src, logger, localWriter)
+		} else if inspect && inspectSite {
 			err = copySite(writer, src, logger, localWriter)
+		} else if inspectSite && gate != nil {
+			err = localWriter.copyControl(src, gate)
 		} else if inspectSite && !inspect {
 			err = localWriter.copyDevice(src)
 		} else {
