@@ -191,7 +191,8 @@ func (s *Session) Decode(line []byte) ([]byte, error) {
 	if !bytes.Equal(header[:16], s.id[:]) {
 		return nil, ErrSession
 	}
-	if !bytes.Equal(header[24:28], s.s2c.prefix[:]) {
+	// R17: the nonce is the prefix and the header's sequence again.
+	if !bytes.Equal(header[24:28], s.s2c.prefix[:]) || !bytes.Equal(header[28:36], header[16:24]) {
 		return nil, ErrRecord
 	}
 	seq := binary.BigEndian.Uint64(header[16:24])

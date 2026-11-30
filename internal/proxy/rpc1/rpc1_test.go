@@ -131,7 +131,8 @@ func TestDecodeRejects(t *testing.T) {
 		{"nonce-prefix", mutate(func(b []byte) { b[24] ^= 1 }), rpc1.ErrRecord},
 		{"tag", mutate(func(b []byte) { b[len(b)-1] ^= 1 }), rpc1.ErrTag},
 		{"ciphertext", mutate(func(b []byte) { b[40] ^= 1 }), rpc1.ErrTag},
-		{"header-seq", mutate(func(b []byte) { b[23] ^= 2 }), rpc1.ErrTag},
+		{"nonce-seq", mutate(func(b []byte) { b[35] ^= 2 }), rpc1.ErrRecord},
+		{"both-seqs", mutate(func(b []byte) { b[23] ^= 2; b[35] ^= 2 }), rpc1.ErrTag},
 		{"client-direction", strings.TrimSuffix(device.ToDevice(5, `{}`), "\r\n"), rpc1.ErrRecord},
 		{"other-session", strings.TrimSuffix(rpc1device.Derive(other).ToClient(5, `{}`), "\r\n"), rpc1.ErrSession},
 		{"nul", strings.TrimSuffix(device.ToClient(5, "{\x00}"), "\r\n"), rpc1.ErrRecord},
@@ -162,6 +163,26 @@ func TestDecodeReplay(t *testing.T) {
 	s.Decode(forged)
 	if _, err := s.Decode([]byte(device.ToClient(4, `{}`))); err != nil {
 		t.Fatalf("gap after a forgery: %v", err)
+	}
+}
+
+// Records sealed with the right keys by a third implementation (Python's
+// cryptography AESGCM) whose nonce does not repeat the header's sequence.
+const (
+	toClientSeq1  = "rpc1:AAECAwQFBgcICQoLDA0ODwAAAAAAAAAB/LZHuAAAAAAAAAABScpeLeO94QXnCuZibj2dk4Tq"
+	toClientReuse = "rpc1:AAECAwQFBgcICQoLDA0ODwAAAAAAAAAC/LZHuAAAAAAAAAABScpGc9BJypv7xgC7OjjIOHii" // sequence 2, nonce of 1
+	toClientAhead = "rpc1:AAECAwQFBgcICQoLDA0ODwAAAAAAAAAD/LZHuAAAAAAAAAAEx7lk5J8oI/fHx875ynVEXnYu" // sequence 3, nonce of 4
+)
+
+func TestDecodeNonceSequence(t *testing.T) {
+	s := open(t, fixedSecret())
+	if got, err := s.Decode([]byte(toClientSeq1)); err != nil || string(got) != `{}` {
+		t.Fatalf("sequence 1: %q %v", got, err)
+	}
+	for _, line := range []string{toClientReuse, toClientAhead} {
+		if _, err := s.Decode([]byte(line)); !errors.Is(err, rpc1.ErrRecord) {
+			t.Fatalf("%s: %v", line, err)
+		}
 	}
 }
 

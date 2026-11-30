@@ -164,6 +164,9 @@ func (k *Keys) Open(line string) (Received, error) {
 	for _, b := range header[16:24] {
 		seq = seq<<8 | uint64(b)
 	}
+	if string(header[28:36]) != string(header[16:24]) {
+		return Received{}, errors.New("nonce sequence")
+	}
 	message, err := k.toDevice.gcm.Open(nil, header[24:36], record[36:], aad(0, header))
 	if err != nil {
 		return Received{}, errors.New("tag")
