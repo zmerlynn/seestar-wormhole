@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"os"
 	"strings"
@@ -190,6 +191,42 @@ func TestDecodeNonceSequence(t *testing.T) {
 			t.Fatalf("%s: %v", line, err)
 		}
 	}
+}
+
+// FuzzDecode feeds arbitrary lines to one session. A line that decodes must
+// be a record the test-side encoder reproduces from its sequence and message.
+func FuzzDecode(f *testing.F) {
+	b, err := os.ReadFile("app_key.pem")
+	if err != nil {
+		f.Fatal(err)
+	}
+	public, err := rpc1device.PublicKey(b)
+	if err != nil {
+		f.Fatal(err)
+	}
+	data, err := rpc1device.Wrap(public, fixedSecret(), challenge)
+	if err != nil {
+		f.Fatal(err)
+	}
+	device := rpc1device.Derive(fixedSecret())
+	for _, seed := range []string{"", "rpc1:", "rpc1:!!!!", knownRecord, toClientSeq1, toClientReuse, toClientAhead, device.ToClient(1, `{}`), device.ToClient(7, "{\x00}"), device.ToClient(1<<40, `{"Event":"PiStatus"}`) + "\r\n"} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, line []byte) {
+		s, err := rpc1.Open(data, challenge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		message, err := s.Decode(line)
+		if err != nil {
+			return
+		}
+		record, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(strings.TrimRight(string(line), "\r\n"), rpc1.Prefix))
+		seq := binary.BigEndian.Uint64(record[16:24])
+		if again := device.ToClient(seq, string(message)); strings.TrimRight(again, "\r\n") != strings.TrimRight(string(line), "\r\n") {
+			t.Fatalf("decoded %q as sequence %d %q, which encodes as %q", line, seq, message, again)
+		}
+	})
 }
 
 func TestLargestMessage(t *testing.T) {

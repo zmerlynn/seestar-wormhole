@@ -106,6 +106,7 @@ to catch omitted targets:
 | `internal/cloud/cloudhttp` | `FuzzCloudMetamorphic`, `FuzzRejectedResponseDiagnostics` |
 | `internal/edge/iotcedge` | `FuzzIOTCLicenseVerification` |
 | `internal/proxy` | `FuzzSiteProtection` |
+| `internal/proxy/rpc1` | `FuzzDecode` |
 | `internal/landiscovery` | `FuzzDecodeRequest`, `FuzzDecodeReply` |
 | `internal/edge` | `FuzzDTLSAdmission` |
 | `internal/dtls` | `FuzzControlBytes` |
