@@ -56,6 +56,15 @@ Wails system tray code includes portions derived from fyne-io/systray, a fork
 of getlantern/systray, under Apache-2.0. Its upstream license is included in
 the Wails supplemental notices; upstream supplies no NOTICE file.
 
+Seestar app key
+---------------
+
+internal/proxy/rpc1/app_key.pem is the RSA private key shipped as the bundle
+resource my_private.pem in the Seestar iOS app (versions 3.4.1 and 3.5.0), the
+same in every install. It is embedded in the binaries so the proxy can unwrap
+the session keys of firmware 10.03's encrypted control port. It is not the
+project's work and is not covered by the Unlicense.
+
 Mac DMG background
 ------------------
 

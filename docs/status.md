@@ -21,6 +21,12 @@ v0.6.0 added both `isContainShared=3` to the list request and
 `onlyQueryOwner=false` to the detail request; which one was needed hasn't been
 tested separately. See [device selection](reference/connection-cli.md#device-selection).
 
+### Firmware 10.03
+
+Support for 10.03's encrypted control port follows the spec and is tested
+only against a simulated telescope; it has not been tested on a device.
+See [site protection](reference/connection-cli.md#firmware-1003s-encrypted-control-port).
+
 ### Firmware 9.75
 
 The October 16, 2026 acceptance run checked:

@@ -426,7 +426,27 @@ Client forwarding follows normal session admission without a site-read gate.
 Protection inspects client-to-device CRLF JSON requests on device ports
 [**4400 and 4700–4702**](https://github.com/zmerlynn/seestar-spec/blob/v1/spec/transport/ports.md#framing-per-port-family), including remapped local listeners. Port 4400 is not
 enabled by default. Other ports, including 4350, 4800, 4801, and 4804, stay
-byte-transparent. Device-to-client bytes stay unchanged.
+byte-transparent. Device-to-client bytes stay unchanged, except on port 4700
+with firmware 10.03, below.
+
+### Firmware 10.03's encrypted control port
+
+Firmware 10.03 encrypts port 4700's control messages after `verify_client`
+(the spec's secure-communication chapter, R9-R37). So that it can keep
+blocking site changes, the proxy decrypts and re-encrypts them, one session per
+connection. Local clients connect in plaintext: the proxy removes `msg_fmt`
+from the `verify_client` reply's `key_envelope`, so the app sends plain JSON,
+which the proxy inspects as above before encrypting it. Device records are
+decrypted and forwarded as JSON lines ending in CRLF; plaintext device lines
+pass unchanged. A record that fails to decrypt closes the connection.
+
+The proxy unwraps each session's key with the RSA key shipped in the Seestar
+app, which is the same in every install; it is embedded in the binaries (see
+[NOTICE](../../NOTICE)). If unwrapping fails, the reply is forwarded unchanged
+and the proxy logs ERROR `rpc1_unavailable`; the telescope then refuses the
+connection's requests other than the handshake. Without `msg_fmt` `rpc1`, as
+on 9.75, and on every other port, no byte changes. 10.03 support follows the
+spec and has not been tested on a device; see [status](../status.md#firmware-1003).
 
 Alpaca on 32323, forwarded by default, is not inspected either, so an Alpaca
 client can change the telescope's site and time. `-p 0:32323` turns it off.
@@ -460,7 +480,8 @@ duplicate members](https://github.com/zmerlynn/seestar-spec/blob/v1/spec/control
 Unknown members remain allowed. The local answer uses `-32700`, a recoverable
 string or numeric ID (null when unavailable or ambiguous), and message
 `request rejected by site protection`; recovery inspects at most the first 16 KiB.
-Device replies stay byte-transparent and are never decoded for this check.
+Device replies stay byte-transparent and are never decoded for this check,
+apart from the 10.03 records above.
 
 One WARN `site_protected` record is emitted for each dropped setter. It contains
 `method`, the request `id` as sent (`unavailable` when it is missing or not a
@@ -701,6 +722,9 @@ In trail entries:
 | `site_protected` | WARN | Dropped setter; method, request ID or `unavailable`, params with the coordinates, zone and clock values plus unknown parameter names, reason |
 | `site_reject` | WARN | Invalid frame; method, recovered request ID or `unavailable`, reason |
 | `site_reply_failed` | WARN | Local refusal could not be delivered; method, refusal reason, and cause |
+| `rpc1_ready` | INFO | A port 4700 connection's 10.03 session was unwrapped; requests are encrypted from here |
+| `rpc1_unavailable` | ERROR | A 10.03 session could not be unwrapped; `reason` is `unexpected_envelope`, `no_challenge`, `unwrap_failed` or `unexpected_reply`, and the connection stays plaintext |
+| `rpc1_record_rejected` | WARN | A device record failed to decrypt and the connection closes; fixed `reason`, with no key material |
 | `lan_discovery_started` | INFO | UDP port, `all_interfaces` mode and the advertised telescope's serial, model and name (the cloud `ssid`); `proxy` groups them under `telescope` |
 | `lan_discovery_refused` | WARN | Nonzero refusal counts per fixed `rule`, at most once per rule per five seconds, plus pending counts at shutdown; `sender` is the address and port of the rule's last refused datagram, empty when a truncated read gave none |
 | `lan_discovery_delivery_failed` | WARN | Local deadline/write failure or short write; fixed `rule`. Reply failures drop one reply; read-deadline failures end discovery. |

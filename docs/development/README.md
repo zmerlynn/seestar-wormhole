@@ -155,6 +155,7 @@ See [certificate selection and renewal](releasing.md#mac-signing-and-notarizatio
 | `internal/iotc/`, `internal/rdt/`, `internal/p2ptunnel/`, `internal/session/` | Codecs, virtual-clock machines, bounds, loss/reordering, retry/flow policy, stale completions |
 | `internal/edge/`, `internal/edge/iotcedge/`, `internal/dtls/` | Profile checks, Pion integration, datagram boundaries, worker cleanup |
 | `internal/proxy/` | Composed sessions, listeners, forwarding, busy/idle recovery, site protection and cleanup |
+| `internal/proxy/rpc1/` | Firmware 10.03's control-port records and the embedded app key; `rpc1device` is a test-only device side |
 | `cmd/seestar-wormhole/` | CLI output/exits, startup, diagnostics and cancellation |
 | `internal/landiscovery/` | Scan decoding, synthesized replies, source/interface policy and rate bounds; the scan client over fake interfaces and sockets, reply decoding, and following a saved telescope by its serial on every connect |
 
