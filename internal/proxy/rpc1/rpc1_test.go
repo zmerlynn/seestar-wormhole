@@ -157,10 +157,16 @@ func TestDecodeReplay(t *testing.T) {
 	if _, err := s.Decode([]byte(device.ToClient(2, `{}`))); !errors.Is(err, rpc1.ErrReplay) {
 		t.Fatalf("lower: %v", err)
 	}
-	// A failed tag must not advance the watermark.
-	forged := []byte(device.ToClient(9, `{}`))
-	forged[10] ^= 1
-	s.Decode(forged)
+	// A record that fails authentication must not advance the watermark:
+	// sequence 9 with a flipped tag bit, then 4 still decodes.
+	record, err := base64.StdEncoding.DecodeString(strings.TrimSuffix(strings.TrimPrefix(device.ToClient(9, `{}`), rpc1.Prefix), "\r\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record[len(record)-1] ^= 1
+	if _, err := s.Decode([]byte(rpc1.Prefix + base64.StdEncoding.EncodeToString(record))); !errors.Is(err, rpc1.ErrTag) {
+		t.Fatalf("forged tag: %v", err)
+	}
 	if _, err := s.Decode([]byte(device.ToClient(4, `{}`))); err != nil {
 		t.Fatalf("gap after a forgery: %v", err)
 	}
