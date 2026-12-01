@@ -60,8 +60,14 @@ type pendingHandshake struct {
 // app has at most one outstanding.
 const maxPendingHandshakes = 16
 
+// maxSessionsPerConnection bounds the sessions one connection sets up, and
+// so its fingerprints, which are never evicted: an evicted secret could start
+// again at sequence 1. A variable so tests can lower it.
+var maxSessionsPerConnection = 256
+
 var (
 	errHandshakeOverflow = errors.New("rpc1: too many handshake requests awaiting replies")
+	errTooManySessions   = errors.New("rpc1: too many sessions on one connection")
 	errNoSession         = errors.New("rpc1: no session")
 )
 
@@ -266,7 +272,11 @@ func (g *controlGate) deviceLine(line []byte) ([]byte, error) {
 			if err != nil {
 				return nil, g.rejectRecord(err)
 			}
-			return append(g.observe(message), '\r', '\n'), nil
+			message, err = g.observe(message)
+			if err != nil {
+				return nil, err
+			}
+			return append(message, '\r', '\n'), nil
 		case g.armed && g.resetting():
 			g.dropped++
 			return nil, nil
@@ -275,7 +285,10 @@ func (g *controlGate) deviceLine(line []byte) ([]byte, error) {
 		}
 	}
 	body := bytes.TrimRight(line, "\r\n")
-	observed := g.observe(body)
+	observed, err := g.observe(body)
+	if err != nil {
+		return nil, err
+	}
 	if len(observed) == len(body) {
 		return line, nil // observe only ever removes a member
 	}
@@ -301,20 +314,21 @@ type keyEnvelope struct {
 // observe follows the handshake replies and returns the message to forward:
 // unchanged, except a verify_client reply that set up a session loses its
 // msg_fmt member. Only a reply to a pending request counts; a late,
-// repeated or unsolicited one changes nothing.
-func (g *controlGate) observe(message []byte) []byte {
+// repeated or unsolicited one changes nothing. A session past
+// maxSessionsPerConnection is an error.
+func (g *controlGate) observe(message []byte) ([]byte, error) {
 	if !bytes.Contains(message, []byte("verify_")) {
-		return message
+		return message, nil
 	}
 	var reply verifyReply
 	if json.Unmarshal(message, &reply) != nil || !handshakeMethod(reply.Method) {
-		return message
+		return message, nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	found, lastChallenge, newest := g.answer(reply.Method, reply.ID)
 	if !found {
-		return message
+		return message, nil
 	}
 	if newest {
 		g.endDropWindow()
@@ -330,16 +344,16 @@ func (g *controlGate) observe(message []byte) []byte {
 		if lastChallenge && json.Unmarshal(reply.Result, &result) == nil {
 			g.challenge = result.Str
 		}
-		return message
+		return message, nil
 	}
 	if !newest {
-		return message // A newer reset is already on its way.
+		return message, nil // A newer reset is already on its way.
 	}
 	var result struct {
 		KeyEnvelope *keyEnvelope `json:"key_envelope"`
 	}
 	if string(reply.Code) != "0" || reply.Result.Kind() != '{' || json.Unmarshal(reply.Result, &result) != nil || result.KeyEnvelope == nil || result.KeyEnvelope.MsgFmt == nil || *result.KeyEnvelope.MsgFmt != "rpc1" {
-		return message
+		return message, nil
 	}
 	envelope := result.KeyEnvelope
 	reason := ""
@@ -357,6 +371,11 @@ func (g *controlGate) observe(message []byte) []byte {
 		} else if g.opened[session.Fingerprint()] {
 			// Its counters would start again at 1 under the same keys.
 			reason = "repeated_envelope"
+		} else if len(g.opened) >= maxSessionsPerConnection {
+			if g.logger != nil {
+				g.logger.Warn("rpc1_handshake_rejected", "reason", "too_many_sessions", "sessions", len(g.opened))
+			}
+			return nil, errTooManySessions
 		} else {
 			g.opened[session.Fingerprint()] = true
 		}
@@ -372,7 +391,7 @@ func (g *controlGate) observe(message []byte) []byte {
 			g.logger.Error("rpc1_unavailable", "reason", reason, "effect", "requests requiring rpc1 will be refused")
 		}
 		g.armed = false // The client holds the envelope and reads the records.
-		return message
+		return message, nil
 	}
 	g.decoder = session
 	g.encoder = session
@@ -380,7 +399,7 @@ func (g *controlGate) observe(message []byte) []byte {
 	if g.logger != nil {
 		g.logger.Info("rpc1_ready")
 	}
-	return rewritten
+	return rewritten, nil
 }
 
 // withoutMsgFmt removes result.key_envelope.msg_fmt and keeps every other

@@ -1057,3 +1057,34 @@ func TestRPC1UnwrapFailureForwardsRecords(t *testing.T) {
 		}
 	}
 }
+
+// A connection sets up at most maxSessionsPerConnection sessions; the next
+// successful verify_client reply closes it. A repeated secret is still
+// refused within the budget, without using any of it.
+func TestRPC1SessionBudget(t *testing.T) {
+	defer func(n int) { maxSessionsPerConnection = n }(maxSessionsPerConnection)
+	maxSessionsPerConnection = 3
+	var logs testlog.Buffer
+	h := newGateHarness(t)
+	h.g.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	h.challenge(1)
+	id := 2
+	verify := func(seed byte) (string, error) {
+		h.send(verifyRequest(id))
+		reply := h.verifyReply(id, harnessSecret(seed))
+		id++
+		got, err := h.g.deviceLine([]byte(reply + "\r\n"))
+		return string(got), err
+	}
+	for _, seed := range []byte{0, 1, 0, 2} {
+		if got, err := verify(seed); err != nil || strings.Contains(got, "msg_fmt") != (id == 5) {
+			t.Fatalf("secret %d: %.80q, %v", seed, got, err)
+		}
+	}
+	if got, err := verify(3); !errors.Is(err, errTooManySessions) || got != "" {
+		t.Fatalf("fourth session: %.80q, %v", got, err)
+	}
+	if !logged(logs.String(), `"level":"WARN","msg":"rpc1_handshake_rejected"`, `"reason":"too_many_sessions"`, `"sessions":3`) {
+		t.Fatalf("logs: %s", logs.String())
+	}
+}

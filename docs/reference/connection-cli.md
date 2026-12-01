@@ -729,7 +729,7 @@ In trail entries:
 | `site_reply_failed` | WARN | Local refusal could not be delivered; method, refusal reason, and cause |
 | `rpc1_ready` | INFO | A port 4700 connection's 10.03 session was unwrapped; requests are encrypted from here |
 | `rpc1_unavailable` | ERROR | A 10.03 session could not be unwrapped; `reason` is `unexpected_envelope`, `no_challenge`, `unwrap_failed`, `repeated_envelope` (a secret this connection already used) or `unexpected_reply`, and the connection stays plaintext |
-| `rpc1_handshake_rejected` | WARN | A port 4700 client sent more `get_verify_str` and `verify_client` requests than are tracked without their replies; `reason` is `too_many_pending` and the connection closes |
+| `rpc1_handshake_rejected` | WARN | A port 4700 connection exceeded a handshake bound and closes; `reason` is `too_many_pending` (more `get_verify_str` and `verify_client` requests awaiting replies than are tracked, with `pending`) or `too_many_sessions` (a session past the 256 one connection may set up, with `sessions`) |
 | `rpc1_record_rejected` | WARN | A device record failed to decrypt, or arrived with no session outside a re-verification, and the connection closes; fixed `reason` (`rpc1: no session` for the latter), with no key material |
 | `rpc1_record_dropped` | WARN | Device records sealed under a session the client had already re-verified past were dropped, not forwarded; `reason` is `superseded_session`, `records` counts them, and the connection stays open |
 | `lan_discovery_started` | INFO | UDP port, `all_interfaces` mode and the advertised telescope's serial, model and name (the cloud `ssid`); `proxy` groups them under `telescope` |
