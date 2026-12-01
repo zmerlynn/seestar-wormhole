@@ -438,7 +438,10 @@ connection. Local clients connect in plaintext: the proxy removes `msg_fmt`
 from the `verify_client` reply's `key_envelope`, so the app sends plain JSON,
 which the proxy inspects as above before encrypting it. Device records are
 decrypted and forwarded as JSON lines ending in CRLF; plaintext device lines
-pass unchanged. A record that fails to decrypt closes the connection.
+pass unchanged. A record that fails to decrypt closes the connection. Only the
+`verify_client` reply to the connection's newest handshake request sets up a
+session; a late, repeated or type-rejected (105) one is forwarded and changes
+nothing.
 
 The proxy unwraps each session's key with the RSA key shipped in the Seestar
 app, which is the same in every install; it is embedded in the binaries (see
@@ -723,7 +726,8 @@ In trail entries:
 | `site_reject` | WARN | Invalid frame; method, recovered request ID or `unavailable`, reason |
 | `site_reply_failed` | WARN | Local refusal could not be delivered; method, refusal reason, and cause |
 | `rpc1_ready` | INFO | A port 4700 connection's 10.03 session was unwrapped; requests are encrypted from here |
-| `rpc1_unavailable` | ERROR | A 10.03 session could not be unwrapped; `reason` is `unexpected_envelope`, `no_challenge`, `unwrap_failed` or `unexpected_reply`, and the connection stays plaintext |
+| `rpc1_unavailable` | ERROR | A 10.03 session could not be unwrapped; `reason` is `unexpected_envelope`, `no_challenge`, `unwrap_failed`, `repeated_envelope` (a secret this connection already used) or `unexpected_reply`, and the connection stays plaintext |
+| `rpc1_handshake_rejected` | WARN | A port 4700 client sent more `get_verify_str` and `verify_client` requests than are tracked without their replies; `reason` is `too_many_pending` and the connection closes |
 | `rpc1_record_rejected` | WARN | A device record failed to decrypt and the connection closes; fixed `reason`, with no key material |
 | `lan_discovery_started` | INFO | UDP port, `all_interfaces` mode and the advertised telescope's serial, model and name (the cloud `ssid`); `proxy` groups them under `telescope` |
 | `lan_discovery_refused` | WARN | Nonzero refusal counts per fixed `rule`, at most once per rule per five seconds, plus pending counts at shutdown; `sender` is the address and port of the rule's last refused datagram, empty when a truncated read gave none |

@@ -8,7 +8,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"sync/atomic"
+	"slices"
+	"sync"
 
 	"github.com/zmerlynn/seestar-wormhole/internal/proxy/rpc1"
 )
@@ -17,23 +18,46 @@ import (
 // connection, so local clients speak plaintext JSON as with 9.75 and site
 // inspection keeps reading every request. The connection is gated from a
 // successful verify_client reply whose key_envelope.msg_fmt is "rpc1" and the
-// app key unwraps; get_verify_str and verify_client end the session (R10).
+// app key unwraps; a request that resets the device's session (R10) ends it.
 // Without msg_fmt "rpc1" no byte changes.
 //
-// The device-to-local worker owns decoder and challenge. It publishes the
-// encoder before it forwards the verify_client reply, so a request the
-// client writes after reading that reply is always encrypted. The
-// local-to-device worker clears the encoder before it forwards a handshake
-// request.
+// The local-to-device worker records each resetting request in pending and
+// clears the encoder before it forwards the request. The device-to-local
+// worker acts only on a reply to a pending request, and publishes the
+// encoder, before it forwards the verify_client reply, only when that reply
+// answers the newest reset; mu makes the two exclusive. A request the client
+// writes after reading that reply is therefore always encrypted, and a late,
+// repeated or unsolicited reply cannot install keys.
 type controlGate struct {
-	logger    *slog.Logger
-	encoder   atomic.Pointer[rpc1.Session]
-	handshake atomic.Int32 // handshake requests forwarded whose replies are not yet seen
+	logger *slog.Logger
+
+	mu         sync.Mutex
+	encoder    *rpc1.Session      // under mu
+	pending    []pendingHandshake // under mu; oldest first
+	generation uint64             // under mu; resetting requests forwarded
+
+	// The device-to-local worker alone uses these.
 	decoder   *rpc1.Session
 	challenge string
+	opened    map[[32]byte]bool // every session's fingerprint, so none is opened twice
 }
 
-func newControlGate(logger *slog.Logger) *controlGate { return &controlGate{logger: logger} }
+// pendingHandshake is a forwarded request that resets the device's session.
+type pendingHandshake struct {
+	method     string
+	id         string // canonical JSON
+	generation uint64
+}
+
+// maxPendingHandshakes bounds the resetting requests awaiting replies; the
+// app has at most one outstanding.
+const maxPendingHandshakes = 16
+
+var errHandshakeOverflow = errors.New("rpc1: too many handshake requests awaiting replies")
+
+func newControlGate(logger *slog.Logger) *controlGate {
+	return &controlGate{logger: logger, opened: map[[32]byte]bool{}}
+}
 
 // The device accepts these unprotected on a gated connection (R34); the app
 // sends only the first three unprotected (R32), and so does the proxy.
@@ -49,13 +73,97 @@ func handshakeMethod(method string) bool {
 	return method == "get_verify_str" || method == "verify_client"
 }
 
-// messageMethod reads a message's top-level method; "" when there is none.
-func messageMethod(message []byte) string {
-	var envelope struct {
-		Method string `json:"method"`
+type controlRequest struct {
+	ID     jsontext.Value `json:"id"`
+	Method string         `json:"method"`
+	Params jsontext.Value `json:"params"`
+}
+
+// resets reports whether the device resets the connection's session on this
+// request (R10): every get_verify_str and every well-typed verify_client. A
+// missing id (200) and a mistyped sign or data (105) are refused first.
+func (r *controlRequest) resets() bool {
+	if len(r.ID) == 0 {
+		return false
 	}
-	_ = json.Unmarshal(message, &envelope)
-	return envelope.Method
+	switch r.Method {
+	case "get_verify_str":
+		return true
+	case "verify_client":
+		return verifyParamsTyped(r.Params)
+	}
+	return false
+}
+
+// verifyParamsTyped is false when sign or data, in the object or the
+// positional form, is present but not a string. Other params shapes are
+// unresolved in the spec and count as well typed.
+func verifyParamsTyped(params jsontext.Value) bool {
+	var fields []jsontext.Value
+	switch params.Kind() {
+	case '{':
+		var object struct {
+			Sign jsontext.Value `json:"sign"`
+			Data jsontext.Value `json:"data"`
+		}
+		if json.Unmarshal(params, &object) != nil {
+			return true
+		}
+		fields = []jsontext.Value{object.Sign, object.Data}
+	case '[':
+		if json.Unmarshal(params, &fields) != nil {
+			return true
+		}
+	}
+	for _, field := range fields[:min(2, len(fields))] {
+		if len(field) > 0 && field.Kind() != '"' {
+			return false
+		}
+	}
+	return true
+}
+
+// canonicalID compares ids as the device echoes them: same value, any spelling.
+func canonicalID(id jsontext.Value) string {
+	id = bytes.Clone(id)
+	_ = id.Canonicalize()
+	return string(id)
+}
+
+// request records a resetting request and returns the encoder for the rest.
+func (g *controlGate) request(r *controlRequest) (*rpc1.Session, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !r.resets() {
+		return g.encoder, nil
+	}
+	if len(g.pending) == maxPendingHandshakes {
+		if g.logger != nil {
+			g.logger.Warn("rpc1_handshake_rejected", "reason", "too_many_pending", "pending", len(g.pending))
+		}
+		return nil, errHandshakeOverflow
+	}
+	g.generation++
+	g.encoder = nil
+	g.pending = append(g.pending, pendingHandshake{method: r.Method, id: canonicalID(r.ID), generation: g.generation})
+	return nil, nil
+}
+
+// answer removes the pending request a reply answers, with any older one,
+// since the device answers in order. It reports whether there was one,
+// whether no get_verify_str is pending after it, and whether it is the
+// newest reset. The caller holds mu.
+func (g *controlGate) answer(method string, id jsontext.Value) (found, lastChallenge, newest bool) {
+	key := canonicalID(id)
+	for i, p := range g.pending {
+		if p.method != method || p.id != key {
+			continue
+		}
+		g.pending = append(g.pending[:0], g.pending[i+1:]...)
+		lastChallenge = !slices.ContainsFunc(g.pending, func(p pendingHandshake) bool { return p.method == "get_verify_str" })
+		return true, lastChallenge, p.generation == g.generation
+	}
+	return false, false, false
 }
 
 // controlRequestWriter receives one inspected CRLF frame per Write from copySite.
@@ -66,13 +174,13 @@ type controlRequestWriter struct {
 
 func (w controlRequestWriter) Write(frame []byte) (int, error) {
 	message := bytes.TrimSpace(frame)
-	method := messageMethod(message)
-	if handshakeMethod(method) {
-		w.gate.encoder.Store(nil)
-		w.gate.handshake.Add(1)
+	var request controlRequest
+	_ = json.Unmarshal(message, &request) // site inspection let only objects with a string method through
+	session, err := w.gate.request(&request)
+	if err != nil {
+		return 0, err
 	}
-	session := w.gate.encoder.Load()
-	if session == nil || sentUnprotected(method) {
+	if session == nil || sentUnprotected(request.Method) {
 		return w.dst.Write(frame)
 	}
 	if len(message) == 0 {
@@ -92,7 +200,14 @@ func (w controlRequestWriter) Write(frame []byte) (int, error) {
 
 // lineMode reports whether device lines must be read whole: to decode
 // records, or to read a handshake reply.
-func (g *controlGate) lineMode() bool { return g.decoder != nil || g.handshake.Load() > 0 }
+func (g *controlGate) lineMode() bool {
+	if g.decoder != nil {
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.pending) > 0
+}
 
 // readLine reads one device line. A record line may reach rpc1.MaxLine; any
 // other line is returned unfinished after MaxSiteLine bytes, since no
@@ -139,6 +254,7 @@ func (g *controlGate) deviceLine(line []byte) ([]byte, error) {
 }
 
 type verifyReply struct {
+	ID     jsontext.Value `json:"id"`
 	Method string         `json:"method"`
 	Code   jsontext.Value `json:"code"`
 	Result jsontext.Value `json:"result"`
@@ -155,7 +271,8 @@ type keyEnvelope struct {
 
 // observe follows the handshake replies and returns the message to forward:
 // unchanged, except a verify_client reply that set up a session loses its
-// msg_fmt member.
+// msg_fmt member. Only a reply to a pending request counts; a late,
+// repeated or unsolicited one changes nothing.
 func (g *controlGate) observe(message []byte) []byte {
 	if !bytes.Contains(message, []byte("verify_")) {
 		return message
@@ -164,20 +281,27 @@ func (g *controlGate) observe(message []byte) []byte {
 	if json.Unmarshal(message, &reply) != nil || !handshakeMethod(reply.Method) {
 		return message
 	}
-	// A reply the proxy forwarded no request for does not count.
-	for n := g.handshake.Load(); n > 0 && !g.handshake.CompareAndSwap(n, n-1); n = g.handshake.Load() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	found, lastChallenge, newest := g.answer(reply.Method, reply.ID)
+	if !found {
+		return message
 	}
+	// The device reset when it read the request; records before this reply
+	// were the old session's.
 	g.decoder = nil
-	g.encoder.Store(nil)
 	if reply.Method == "get_verify_str" {
 		var result struct {
 			Str string `json:"str"`
 		}
 		g.challenge = ""
-		if json.Unmarshal(reply.Result, &result) == nil {
+		if lastChallenge && json.Unmarshal(reply.Result, &result) == nil {
 			g.challenge = result.Str
 		}
 		return message
+	}
+	if !newest {
+		return message // A newer reset is already on its way.
 	}
 	var result struct {
 		KeyEnvelope *keyEnvelope `json:"key_envelope"`
@@ -198,6 +322,11 @@ func (g *controlGate) observe(message []byte) []byte {
 		var err error
 		if session, err = rpc1.Open(envelope.Data, g.challenge); err != nil {
 			reason = "unwrap_failed"
+		} else if g.opened[session.Fingerprint()] {
+			// Its counters would start again at 1 under the same keys.
+			reason = "repeated_envelope"
+		} else {
+			g.opened[session.Fingerprint()] = true
 		}
 	}
 	var rewritten []byte
@@ -208,12 +337,12 @@ func (g *controlGate) observe(message []byte) []byte {
 	}
 	if reason != "" {
 		if g.logger != nil {
-			g.logger.Error("rpc1_unavailable", "reason", reason, "effect", "requests other than the handshake will be refused")
+			g.logger.Error("rpc1_unavailable", "reason", reason, "effect", "requests requiring rpc1 will be refused")
 		}
 		return message
 	}
 	g.decoder = session
-	g.encoder.Store(session)
+	g.encoder = session
 	if g.logger != nil {
 		g.logger.Info("rpc1_ready")
 	}

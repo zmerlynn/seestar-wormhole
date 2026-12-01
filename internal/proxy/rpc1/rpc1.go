@@ -84,10 +84,11 @@ type direction struct {
 // goroutine may encode while another decodes; neither is safe for
 // concurrent calls of itself.
 type Session struct {
-	id       [16]byte
-	c2s, s2c direction
-	sent     uint64 // last sequence encoded; Encode only
-	accepted uint64 // last sequence decoded; Decode only
+	id          [16]byte
+	fingerprint [32]byte
+	c2s, s2c    direction
+	sent        uint64 // last sequence encoded; Encode only
+	accepted    uint64 // last sequence decoded; Decode only
 }
 
 // Open unwraps a verify_client key envelope's data with the app key and the
@@ -115,8 +116,12 @@ func sessionID(secret []byte) [16]byte {
 	return [16]byte(secret[:16])
 }
 
+// Fingerprint identifies the session's secret without revealing it: two
+// sessions with the same fingerprint share every key and nonce prefix.
+func (s *Session) Fingerprint() [32]byte { return s.fingerprint }
+
 func newSession(secret []byte) (*Session, error) {
-	s := &Session{id: sessionID(secret)}
+	s := &Session{id: sessionID(secret), fingerprint: sha256.Sum256(secret)}
 	for _, d := range []struct {
 		dir    *direction
 		name   string

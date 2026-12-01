@@ -2,17 +2,20 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +40,7 @@ type fakeDevice struct {
 	mu       sync.Mutex
 	received []fakeReceived // every dispatched request, in order
 	raw      []string       // every line read, without its line break
+	sent     []string       // every line written, without its line break
 	closes   []string       // why the device closed a connection
 	sessions []string       // session identifiers handed out
 }
@@ -105,14 +109,18 @@ func (d *fakeDevice) conn(n int, c net.Conn) {
 	var lastIn, out uint64
 	nonces := map[string]bool{}
 	closeFor := func(reason string) { d.note(func() { d.closes = append(d.closes, reason) }) }
-	send := func(message string) bool {
-		line := message + "\r\n"
-		if gated {
-			out++
-			line = keys.ToClient(out, message)
-		}
-		_, err := io.WriteString(c, line)
+	write := func(line string) bool {
+		d.note(func() { d.sent = append(d.sent, line) })
+		_, err := io.WriteString(c, line+"\r\n")
 		return err == nil
+	}
+	plain := false // armed or not, replies to the spec's six exceptions are plaintext
+	send := func(message string) bool {
+		if !gated || plain {
+			return write(message)
+		}
+		out++
+		return write(strings.TrimSuffix(keys.ToClient(out, message), "\r\n"))
 	}
 	for {
 		line, err := r.ReadString('\n')
@@ -142,6 +150,7 @@ func (d *fakeDevice) conn(n int, c net.Conn) {
 		var request struct {
 			ID     jsontext.Value `json:"id"`
 			Method string         `json:"method"`
+			Params jsontext.Value `json:"params"`
 		}
 		if json.Unmarshal([]byte(message), &request) != nil {
 			if gated {
@@ -163,6 +172,7 @@ func (d *fakeDevice) conn(n int, c net.Conn) {
 		reply := func(result string) string {
 			return fmt.Sprintf(`{"jsonrpc":"2.0","Timestamp":"1.000000001","method":%q,"result":%s,"code":0,"id":%s}`, request.Method, result, id)
 		}
+		plain = fakeUnprotected[request.Method]
 		switch request.Method {
 		case "get_verify_str":
 			gated, keys = false, nil
@@ -173,6 +183,13 @@ func (d *fakeDevice) conn(n int, c net.Conn) {
 				return
 			}
 		case "verify_client":
+			if !fakeVerifyTyped(request.Params) {
+				// R10: refused before the session is touched.
+				if !send(fmt.Sprintf(`{"jsonrpc":"2.0","Timestamp":"1.000000001","method":"verify_client","error":"expected string param","code":105,"id":%s}`, id)) {
+					return
+				}
+				continue
+			}
 			gated, keys = false, nil
 			secret := make([]byte, 48)
 			rand.Read(secret)
@@ -200,7 +217,7 @@ func (d *fakeDevice) conn(n int, c net.Conn) {
 			if !send(`{"Event":"PiStatus","Timestamp":"2.000000001","temp":20.5}`) {
 				return
 			}
-			if _, err := io.WriteString(c, `{"Event":"PiStatus","Timestamp":"2.000000002","battery_temp":25}`+"\r\n"); err != nil {
+			if !write(`{"Event":"PiStatus","Timestamp":"2.000000002","battery_temp":25}`) {
 				return
 			}
 			if !send(reply("0")) {
@@ -208,15 +225,39 @@ func (d *fakeDevice) conn(n int, c net.Conn) {
 			}
 		case "corrupt_reply":
 			out++
-			bad := []byte(keys.ToClient(out, reply("0")))
-			bad[len(bad)-4] ^= 1 // inside the tag's base64
-			c.Write(bad)
+			record, _ := base64.StdEncoding.DecodeString(strings.TrimSuffix(strings.TrimPrefix(keys.ToClient(out, reply("0")), "rpc1:"), "\r\n"))
+			record[len(record)-1] ^= 1 // the tag's last byte
+			write("rpc1:" + base64.StdEncoding.EncodeToString(record))
 		default:
 			if !send(reply(fmt.Sprintf(`{"echo":%q}`, request.Method))) {
 				return
 			}
 		}
 	}
+}
+
+// fakeVerifyTyped is the device's type check on verify_client: sign and data,
+// by name or by position, are strings where present.
+func fakeVerifyTyped(params jsontext.Value) bool {
+	var named map[string]any
+	var positional []any
+	var values []any
+	if json.Unmarshal(params, &named) == nil {
+		values = []any{named["sign"], named["data"]}
+		for i, key := range []string{"sign", "data"} {
+			if _, ok := named[key]; !ok {
+				values[i] = ""
+			}
+		}
+	} else if json.Unmarshal(params, &positional) == nil {
+		values = positional[:min(2, len(positional))]
+	}
+	for _, value := range values {
+		if _, ok := value.(string); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 type controlClient struct {
@@ -543,5 +584,335 @@ func TestRPC1UngatedBytesUnchanged(t *testing.T) {
 			}
 			expectEcho(t, replies[2], "get_device_state")
 		})
+	}
+}
+
+// gateHarness drives one controlGate as its two workers would, without
+// sockets, so a test chooses the order requests and replies cross.
+type gateHarness struct {
+	t   *testing.T
+	g   *controlGate
+	out bytes.Buffer
+}
+
+const harnessChallenge = "c3ludGhldGljLWNoYWxsZW5nZS0wMDAx"
+
+func newGateHarness(t *testing.T) *gateHarness {
+	return &gateHarness{t: t, g: newControlGate(nil)}
+}
+
+// send forwards one client request and returns what reached the device.
+func (h *gateHarness) send(request string) string {
+	h.t.Helper()
+	h.out.Reset()
+	if _, err := (controlRequestWriter{h.g, &h.out}).Write([]byte(request + "\r\n")); err != nil {
+		h.t.Fatal(err)
+	}
+	return h.out.String()
+}
+
+// receive passes one device line and returns what reaches the client.
+func (h *gateHarness) receive(line string) string {
+	h.t.Helper()
+	got, err := h.g.deviceLine([]byte(strings.TrimSuffix(line, "\r\n") + "\r\n"))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return strings.TrimSuffix(string(got), "\r\n")
+}
+
+func harnessSecret(seed byte) []byte {
+	secret := make([]byte, 48)
+	for i := range secret {
+		secret[i] = seed + byte(i)
+	}
+	return secret
+}
+
+// verifyReply is the device's successful verify_client reply for id, with
+// secret wrapped to the challenge.
+func (h *gateHarness) verifyReply(id int, secret []byte) string {
+	h.t.Helper()
+	data, err := rpc1device.Wrap(appPublicKey(h.t), secret, harnessChallenge)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return fmt.Sprintf(`{"jsonrpc":"2.0","method":"verify_client","result":{"key_envelope":{"version":1,"wrap":"RSA-OAEP-SHA256","kdf":"HKDF-SHA256","cipher":"AES-128-GCM","data":%q,"msg_fmt":"rpc1"}},"code":0,"id":%d}`, data, id)
+}
+
+func (h *gateHarness) challenge(id int) {
+	h.t.Helper()
+	h.send(fmt.Sprintf(`{"id":%d,"method":"get_verify_str"}`, id))
+	h.receive(fmt.Sprintf(`{"jsonrpc":"2.0","method":"get_verify_str","result":{"str":%q},"code":0,"id":%d}`, harnessChallenge, id))
+}
+
+func verifyRequest(id int) string {
+	return fmt.Sprintf(`{"id":%d,"method":"verify_client","params":{"sign":"s","data":%q}}`, id, harnessChallenge)
+}
+
+// verified completes the handshake with secret and returns the reply.
+func (h *gateHarness) verified(secret []byte) string {
+	h.t.Helper()
+	h.challenge(1)
+	h.send(verifyRequest(2))
+	reply := h.verifyReply(2, secret)
+	if got := h.receive(reply); strings.Contains(got, "msg_fmt") {
+		h.t.Fatalf("no session: %s", got)
+	}
+	return reply
+}
+
+// opened decodes a client record the way the device would.
+func opened(t *testing.T, secret []byte, line string) rpc1device.Received {
+	t.Helper()
+	got, err := rpc1device.Derive(secret).Open(strings.TrimSuffix(line, "\r\n"))
+	if err != nil {
+		t.Fatalf("%q: %v", line, err)
+	}
+	return got
+}
+
+const harnessRequest = `{"id":9,"method":"get_device_state"}`
+
+// A verify_client reply that arrives after the client already sent a newer
+// reset must not install its keys: the device has dropped that session.
+func TestRPC1ResetDominatesOlderVerifyReply(t *testing.T) {
+	for _, reset := range []string{`{"id":3,"method":"get_verify_str"}`, verifyRequest(3)} {
+		h := newGateHarness(t)
+		h.challenge(1)
+		h.send(verifyRequest(2))
+		reply := h.verifyReply(2, harnessSecret(0))
+		h.send(reset) // The device has sent the reply, but it is not read yet.
+		if got := h.receive(reply); got != reply {
+			t.Fatalf("superseded reply changed: %s", got)
+		}
+		if got := h.send(harnessRequest); got != harnessRequest+"\r\n" {
+			t.Fatalf("after %s, a late reply's keys were used: %q", reset, got)
+		}
+	}
+}
+
+// A reply nothing is waiting for, a repeat of the last one included, must
+// not start a session again at sequence 1 under the same keys.
+func TestRPC1RepeatedVerifyReplyCannotReuseNonce(t *testing.T) {
+	h := newGateHarness(t)
+	secret := harnessSecret(0)
+	reply := h.verified(secret)
+	first := h.send(harnessRequest)
+	if got := h.receive(reply); got != reply {
+		t.Fatalf("repeated reply changed: %s", got)
+	}
+	second := h.send(harnessRequest)
+	if a, b := opened(t, secret, first), opened(t, secret, second); a.Seq != 1 || b.Seq != 2 || a.Nonce == b.Nonce {
+		t.Fatalf("sequences %d then %d", a.Seq, b.Seq)
+	}
+}
+
+func TestRPC1UnsolicitedVerifyReply(t *testing.T) {
+	h := newGateHarness(t)
+	h.challenge(1)
+	reply := h.verifyReply(2, harnessSecret(0))
+	if got := h.receive(reply); got != reply {
+		t.Fatalf("unsolicited reply changed: %s", got)
+	}
+	if got := h.send(harnessRequest); got != harnessRequest+"\r\n" {
+		t.Fatalf("unsolicited reply installed keys: %q", got)
+	}
+}
+
+// The same secret in a later envelope, even for a pending request, would
+// restart its counters; the connection stays ungated instead.
+func TestRPC1RepeatedEnvelope(t *testing.T) {
+	var logs testlog.Buffer
+	h := newGateHarness(t)
+	h.g.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	secret := harnessSecret(0)
+	h.verified(secret)
+	if got := opened(t, secret, h.send(harnessRequest)); got.Seq != 1 {
+		t.Fatalf("first sequence %d", got.Seq)
+	}
+	h.send(verifyRequest(3))
+	again := h.verifyReply(3, secret) // wrapped afresh: other bytes, same secret
+	if got := h.receive(again); got != again {
+		t.Fatalf("repeated envelope reply changed: %s", got)
+	}
+	if got := h.send(harnessRequest); got != harnessRequest+"\r\n" {
+		t.Fatalf("repeated envelope installed: %q", got)
+	}
+	if !logged(logs.String(), `"msg":"rpc1_unavailable"`, `"reason":"repeated_envelope"`) {
+		t.Fatalf("logs: %s", logs.String())
+	}
+}
+
+// R10: the device answers a mistyped verify_client 105 before it resets
+// anything, so both directions keep their session and counters.
+func TestRPC1TypeRejectedVerifyKeepsKeys(t *testing.T) {
+	for _, params := range []string{`{"sign":false,"data":1}`, `{"sign":"s","data":null}`, `[7,"d"]`, `["s",{}]`} {
+		h := newGateHarness(t)
+		secret := harnessSecret(0)
+		h.verified(secret)
+		device := rpc1device.Derive(secret)
+		if got := opened(t, secret, h.send(harnessRequest)); got.Seq != 1 {
+			t.Fatalf("first sequence %d", got.Seq)
+		}
+		rejected := `{"id":3,"method":"verify_client","params":` + params + `}`
+		if got := h.send(rejected); got != rejected+"\r\n" {
+			t.Fatalf("verify_client sent as %q", got)
+		}
+		reply := `{"jsonrpc":"2.0","method":"verify_client","error":"expected string param","code":105,"id":3}`
+		if got := h.receive(reply); got != reply {
+			t.Fatal(got)
+		}
+		if got := h.receive(device.ToClient(1, `{"Event":"PiStatus"}`)); got != `{"Event":"PiStatus"}` {
+			t.Fatalf("%s: event %q", params, got)
+		}
+		if got := opened(t, secret, h.send(harnessRequest)); got.Seq != 2 {
+			t.Fatalf("%s: next sequence %d", params, got.Seq)
+		}
+	}
+}
+
+func TestRPC1ResettingRequests(t *testing.T) {
+	for request, want := range map[string]bool{
+		`{"id":1,"method":"get_verify_str"}`:                                   true,
+		`{"id":1,"method":"get_verify_str","params":7}`:                        true,
+		`{"method":"get_verify_str"}`:                                          false, // 200
+		`{"id":1,"method":"verify_client","params":{"sign":"s","data":"d"}}`:   true,
+		`{"id":1,"method":"verify_client","params":{"sign":"s"}}`:              true,
+		`{"id":1,"method":"verify_client","params":{"data":"d","other":1}}`:    true,
+		`{"id":1,"method":"verify_client","params":["s","d",3]}`:               true,
+		`{"id":1,"method":"verify_client","params":[]}`:                        true,
+		`{"id":1,"method":"verify_client"}`:                                    true, // unresolved shapes reset
+		`{"id":1,"method":"verify_client","params":"s"}`:                       true,
+		`{"id":1,"method":"verify_client","params":{"sign":1,"data":"d"}}`:     false, // 105
+		`{"id":1,"method":"verify_client","params":{"sign":"s","data":false}}`: false,
+		`{"id":1,"method":"verify_client","params":["s",null]}`:                false,
+		`{"id":1,"method":"test_connection"}`:                                  false,
+	} {
+		var r controlRequest
+		if err := json.Unmarshal([]byte(request), &r); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.resets(); got != want {
+			t.Errorf("%s: resets %v", request, got)
+		}
+	}
+	if canonicalID(jsontext.Value(" 2.0")) != canonicalID(jsontext.Value("2")) {
+		t.Error("ids that are the same number differ")
+	}
+}
+
+// A reply matches its request by method and id, whatever the spelling.
+func TestRPC1ReplyMatchesRequestID(t *testing.T) {
+	h := newGateHarness(t)
+	h.challenge(1)
+	h.send(`{"id":2.0,"method":"verify_client","params":{"sign":"s","data":"d"}}`)
+	if got := h.receive(strings.Replace(h.verifyReply(2, harnessSecret(0)), `"id":2`, `"id":3`, 1)); !strings.Contains(got, "msg_fmt") {
+		t.Fatal("a reply to another id installed keys")
+	}
+	if got := h.receive(h.verifyReply(2, harnessSecret(1))); strings.Contains(got, "msg_fmt") {
+		t.Fatalf("the matching reply did not: %s", got)
+	}
+}
+
+func TestRPC1HandshakeQueueBounded(t *testing.T) {
+	g := newControlGate(nil)
+	var out bytes.Buffer
+	for id := range maxPendingHandshakes + 1 {
+		_, err := (controlRequestWriter{g, &out}).Write(fmt.Appendf(nil, `{"id":%d,"method":"get_verify_str"}`+"\r\n", id))
+		if want := id == maxPendingHandshakes; errors.Is(err, errHandshakeOverflow) != want {
+			t.Fatalf("request %d: %v", id, err)
+		}
+	}
+}
+
+// The device's 105 to a mistyped verify_client leaves the session armed: an
+// encrypted request and encrypted events follow with counters continuing.
+func TestRPC1TypeRejectedVerifyKeepsSession(t *testing.T) {
+	d := newFakeDevice(t, "rpc1")
+	client := startControlProxy(t, d, 4700, nil)()
+	client.handshake()
+	expectEcho(t, client.call("get_device_state"), "get_device_state")
+	client.n++
+	client.write(fmt.Sprintf(`{"id":%d,"method":"verify_client","params":{"sign":1,"data":"synthetic"}}`, client.n))
+	if reply := client.read(); !strings.Contains(reply, `"code":105`) {
+		t.Fatalf("verify_client reply %s", reply)
+	}
+	client.send("emit_events")
+	if got := client.read(); got != `{"Event":"PiStatus","Timestamp":"2.000000001","temp":20.5}` {
+		t.Fatalf("event %s", got)
+	}
+	client.read()
+	client.read()
+	expectEcho(t, client.call("iscope_get_app_state"), "iscope_get_app_state")
+	received, _, closes := d.snapshot()
+	if len(closes) != 0 {
+		t.Fatalf("device closed: %v", closes)
+	}
+	var sequences []uint64
+	for _, r := range received {
+		if r.encrypted {
+			sequences = append(sequences, r.seq)
+		}
+	}
+	if fmt.Sprint(sequences) != "[1 2 3]" || len(d.sessions) != 1 {
+		t.Fatalf("device received %+v", received)
+	}
+	var sent []string
+	d.note(func() { sent = slices.Clone(d.sent) })
+	// The rejected reply was plaintext; the event and the replies after it
+	// are records 2, 3 and 4 of the one session (1 was get_device_state's).
+	if records := slices.DeleteFunc(sent[2:], func(line string) bool { return !strings.HasPrefix(line, "rpc1:") }); len(records) != 4 {
+		t.Fatalf("device sent %q", sent)
+	}
+}
+
+// Once armed, the device answers the spec's six exceptions in plaintext
+// between its records; the client sees every line in order.
+func TestRPC1PlaintextRepliesInterleave(t *testing.T) {
+	d := newFakeDevice(t, "rpc1")
+	client := startControlProxy(t, d, 4700, nil)()
+	client.handshake()
+	for _, method := range []string{"get_device_state", "test_connection", "iscope_get_app_state", "pi_get_ap", "get_device_state"} {
+		expectEcho(t, client.call(method), method)
+	}
+	var sent []string
+	d.note(func() { sent = slices.Clone(d.sent) })
+	var kinds []bool
+	for _, line := range sent[2:] {
+		kinds = append(kinds, strings.HasPrefix(line, "rpc1:"))
+	}
+	if fmt.Sprint(kinds) != "[true false true false true]" {
+		t.Fatalf("device sent %q", sent)
+	}
+}
+
+// A record's plaintext may be a batch; it reaches the client unchanged.
+func TestRPC1DecryptedBatchUnchanged(t *testing.T) {
+	h := newGateHarness(t)
+	secret := harnessSecret(0)
+	h.verified(secret)
+	device := rpc1device.Derive(secret)
+	for i, batch := range []string{
+		`[{"jsonrpc":"2.0","method":"get_device_state","result":{},"code":0,"id":9},{"Event":"PiStatus"}]`,
+		`[{"jsonrpc":"2.0","method":"verify_client","result":{"key_envelope":{"msg_fmt":"rpc1"}},"code":0,"id":2}]`,
+		`[]`,
+	} {
+		if got := h.receive(device.ToClient(uint64(i+1), batch)); got != batch {
+			t.Fatalf("batch became %s", got)
+		}
+	}
+}
+
+// Only the newest pending get_verify_str's reply supplies the challenge.
+func TestRPC1ChallengeFromLatestRequest(t *testing.T) {
+	h := newGateHarness(t)
+	h.send(`{"id":1,"method":"get_verify_str"}`)
+	h.send(`{"id":2,"method":"get_verify_str"}`)
+	h.send(verifyRequest(3))
+	h.receive(fmt.Sprintf(`{"jsonrpc":"2.0","method":"get_verify_str","result":{"str":%q},"code":0,"id":1}`, harnessChallenge))
+	// A device that skipped id 2's reply: the older challenge must not serve.
+	if got := h.receive(h.verifyReply(3, harnessSecret(0))); !strings.Contains(got, "msg_fmt") {
+		t.Fatalf("an older challenge opened a session: %s", got)
 	}
 }

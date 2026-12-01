@@ -193,6 +193,15 @@ func TestDecodeNonceSequence(t *testing.T) {
 	}
 }
 
+func TestFingerprint(t *testing.T) {
+	other := fixedSecret()
+	other[47] ^= 1
+	a, b, c := open(t, fixedSecret()), open(t, fixedSecret()), open(t, other)
+	if a.Fingerprint() != b.Fingerprint() || a.Fingerprint() == c.Fingerprint() {
+		t.Fatal("fingerprint does not follow the secret")
+	}
+}
+
 // FuzzDecode feeds arbitrary lines to one session. A line that decodes must
 // be a record the test-side encoder reproduces from its sequence and message.
 func FuzzDecode(f *testing.F) {
