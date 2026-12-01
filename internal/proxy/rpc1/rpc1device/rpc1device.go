@@ -74,8 +74,9 @@ type Keys struct {
 	toClient keys // s2c
 }
 
-// Derive is R16 with R30's json context. The session identifier is assumed
-// to be the secret's first 16 bytes.
+// Derive is R16 with R30's json context. The session identifier is the HKDF
+// salt, the secret's first 16 bytes, as static analysis of firmware 10.03 and
+// app 3.5.0 establishes.
 func Derive(secret []byte) *Keys {
 	derive := func(name string) keys {
 		okm := hkdf(secret[0:16], secret[16:48], "seestar-rpc-v1/json/"+name, 20)

@@ -446,8 +446,8 @@ nothing.
 The proxy unwraps each session's key with the RSA key shipped in the Seestar
 app, which is the same in every install; it is embedded in the binaries (see
 [NOTICE](../../NOTICE)). If unwrapping fails, the reply is forwarded unchanged
-and the proxy logs ERROR `rpc1_unavailable`; the telescope then refuses the
-connection's requests other than the handshake. Without `msg_fmt` `rpc1`, as
+and the proxy logs ERROR `rpc1_unavailable`; the telescope then refuses
+unprotected requests outside the spec's six plaintext exceptions. Without `msg_fmt` `rpc1`, as
 on 9.75, and on every other port, no byte changes. 10.03 support follows the
 spec and has not been tested on a device; see [status](../status.md#firmware-1003).
 

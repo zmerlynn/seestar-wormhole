@@ -109,9 +109,9 @@ func Open(data, challenge string) (*Session, error) {
 	return newSession(secret)
 }
 
-// sessionID is the record's session identifier. The spec calls it the first
-// 16 bytes of a buffer the session generates at creation; a client can only
-// learn it from the secret, so this takes the secret's first 16 bytes.
+// sessionID is the record's session identifier: the HKDF salt, the secret's
+// first 16 bytes. Static analysis of firmware 10.03 and app 3.5.0 establishes
+// this; no device has been observed.
 func sessionID(secret []byte) [16]byte {
 	return [16]byte(secret[:16])
 }
