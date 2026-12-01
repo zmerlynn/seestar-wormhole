@@ -79,6 +79,8 @@ in the wrong time zone starts at the wrong hour, too.
 
 Before using the proxy, make sure the telescope has the right site. To change it, connect the app directly to the device; the device keeps its own clock. See [site protection](docs/reference/connection-cli.md#site-protection).
 
+Firmware 10.03 encrypts the app's control messages. So that it can keep blocking site changes, the proxy decrypts and re-encrypts them, using the key shipped in the Seestar app; local clients connect to it in plaintext. This follows the spec and has not been tested on a 10.03 telescope.
+
 ## Use the UI
 
 Open seestar-wormhole (from Applications on macOS). On the **Connection** tab,
