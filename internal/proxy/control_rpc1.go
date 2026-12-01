@@ -346,14 +346,16 @@ func (g *controlGate) observe(message []byte) ([]byte, error) {
 		}
 		return message, nil
 	}
-	if !newest {
-		return message, nil // A newer reset is already on its way.
-	}
 	var result struct {
 		KeyEnvelope *keyEnvelope `json:"key_envelope"`
 	}
 	if string(reply.Code) != "0" || reply.Result.Kind() != '{' || json.Unmarshal(reply.Result, &result) != nil || result.KeyEnvelope == nil || result.KeyEnvelope.MsgFmt == nil || *result.KeyEnvelope.MsgFmt != "rpc1" {
 		return message, nil
+	}
+	// The device now sends records, even under a session never unwrapped.
+	g.armed = true
+	if !newest {
+		return message, nil // A newer reset is already on its way; its window drops these records.
 	}
 	envelope := result.KeyEnvelope
 	reason := ""
@@ -395,7 +397,6 @@ func (g *controlGate) observe(message []byte) ([]byte, error) {
 	}
 	g.decoder = session
 	g.encoder = session
-	g.armed = true
 	if g.logger != nil {
 		g.logger.Info("rpc1_ready")
 	}

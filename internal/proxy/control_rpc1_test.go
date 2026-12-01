@@ -1000,6 +1000,69 @@ func TestRPC1SupersededRecordBridgeSendsJSON(t *testing.T) {
 	}
 }
 
+// The first handshake on a connection, superseded the same way: the device
+// answers A with rpc1 and sends a record under A after the proxy forwarded B.
+// No session was ever installed, yet A's record must not reach the client.
+func TestRPC1FirstSupersededSessionNeverLeaksCiphertext(t *testing.T) {
+	h := newGateHarness(t)
+	h.challenge(1)
+	h.send(verifyRequest(2))
+	h.send(`{"id":3,"method":"get_verify_str"}`)
+	secret := harnessSecret(0)
+	h.receive(h.verifyReply(2, secret))
+	line := rpc1device.Derive(secret).ToClient(1, `{"Event":"PiStatus"}`)
+	got, err := h.g.deviceLine([]byte(line))
+	if err == nil && bytes.HasPrefix(got, []byte("rpc1:")) {
+		t.Fatalf("superseded session forwarded to plaintext client as raw ciphertext: %s", got)
+	}
+}
+
+// The same first-handshake order through the bridge: the client's next line
+// after A's reply is JSON, or the connection closes.
+func TestRPC1FirstSupersededRecordBridgeEnsuresJSON(t *testing.T) {
+	app, local := net.Pipe()
+	remote, device := net.Pipe()
+	defer app.Close()
+	defer local.Close()
+	defer remote.Close()
+	defer device.Close()
+	g := newControlGate(nil)
+	g.challenge = harnessChallenge
+	h := &gateHarness{t: t, g: g}
+	secret := harnessSecret(0)
+	reply := h.verifyReply(2, secret)
+	done := make(chan bridgeResult, 1)
+	go func() { done <- bridgeControl(local, remote, local, true, g, nil) }()
+	peerDone := make(chan struct{})
+	go func() {
+		defer close(peerDone)
+		r := bufio.NewReader(device)
+		for range 2 {
+			if _, err := r.ReadString('\n'); err != nil {
+				return
+			}
+		}
+		io.WriteString(device, reply+"\r\n"+rpc1device.Derive(secret).ToClient(1, `{"Event":"PiStatus"}`))
+	}()
+	_, err := io.WriteString(app, verifyRequest(2)+"\r\n"+`{"id":3,"method":"get_verify_str"}`+"\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := bufio.NewReader(app)
+	if _, err = r.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	_ = app.SetReadDeadline(time.Now().Add(time.Second))
+	line, err := r.ReadString('\n')
+	app.Close()
+	device.Close()
+	<-done
+	<-peerDone
+	if err == nil && !jsontext.Value(bytes.TrimSpace([]byte(line))).IsValid() {
+		t.Fatalf("plaintext client received a non-JSON line from bridge: %s", line)
+	}
+}
+
 // Once the proxy has held a session, a record with none and no reset
 // awaiting its reply closes the connection instead of reaching the client.
 func TestRPC1RecordWithoutSessionCloses(t *testing.T) {
