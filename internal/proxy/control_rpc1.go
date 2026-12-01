@@ -215,7 +215,8 @@ func (w controlRequestWriter) Write(frame []byte) (int, error) {
 }
 
 // lineMode reports whether device lines must be read whole: to decode
-// records, or to read a handshake reply.
+// records, to read a handshake reply, or, once armed, to drop or reject a
+// record with no session instead of streaming it raw.
 func (g *controlGate) lineMode() bool {
 	return g.decoder != nil || g.armed || g.resetting()
 }
