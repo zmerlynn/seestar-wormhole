@@ -28,6 +28,11 @@ import (
 // answers the newest reset; mu makes the two exclusive. A request the client
 // writes after reading that reply is therefore always encrypted, and a late,
 // repeated or unsolicited reply cannot install keys.
+//
+// Once the proxy holds a session, no device record reaches the client raw:
+// one without a session is dropped while a reset awaits its reply (it was
+// sealed under a session the client abandoned) and closes the connection
+// otherwise.
 type controlGate struct {
 	logger *slog.Logger
 
@@ -40,6 +45,8 @@ type controlGate struct {
 	decoder   *rpc1.Session
 	challenge string
 	opened    map[[32]byte]bool // every session's fingerprint, so none is opened twice
+	armed     bool              // the proxy terminates records; an unwrap failure leaves them to the client
+	dropped   int               // records dropped since the last newest reply
 }
 
 // pendingHandshake is a forwarded request that resets the device's session.
@@ -53,7 +60,10 @@ type pendingHandshake struct {
 // app has at most one outstanding.
 const maxPendingHandshakes = 16
 
-var errHandshakeOverflow = errors.New("rpc1: too many handshake requests awaiting replies")
+var (
+	errHandshakeOverflow = errors.New("rpc1: too many handshake requests awaiting replies")
+	errNoSession         = errors.New("rpc1: no session")
+)
 
 func newControlGate(logger *slog.Logger) *controlGate {
 	return &controlGate{logger: logger, opened: map[[32]byte]bool{}}
@@ -201,9 +211,11 @@ func (w controlRequestWriter) Write(frame []byte) (int, error) {
 // lineMode reports whether device lines must be read whole: to decode
 // records, or to read a handshake reply.
 func (g *controlGate) lineMode() bool {
-	if g.decoder != nil {
-		return true
-	}
+	return g.decoder != nil || g.armed || g.resetting()
+}
+
+// resetting reports whether a resetting request awaits its reply.
+func (g *controlGate) resetting() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return len(g.pending) > 0
@@ -219,7 +231,7 @@ func (g *controlGate) readLine(r *bufio.Reader) (line []byte, whole bool, err er
 		if readErr == nil || !errors.Is(readErr, bufio.ErrBufferFull) {
 			return line, true, readErr
 		}
-		record := g.decoder != nil && bytes.HasPrefix(line, []byte(rpc1.Prefix))
+		record := (g.decoder != nil || g.armed) && bytes.HasPrefix(line, []byte(rpc1.Prefix))
 		if !record && len(line) >= MaxSiteLine {
 			return line, false, nil
 		}
@@ -236,14 +248,31 @@ func (g *controlGate) rejectRecord(err error) error {
 	return err
 }
 
-// deviceLine returns what to forward for one whole device line.
+// endDropWindow logs the records dropped since the last newest reply.
+func (g *controlGate) endDropWindow() {
+	if g.dropped > 0 && g.logger != nil {
+		g.logger.Warn("rpc1_record_dropped", "reason", "superseded_session", "records", g.dropped)
+	}
+	g.dropped = 0
+}
+
+// deviceLine returns what to forward for one whole device line; nothing for
+// a dropped record.
 func (g *controlGate) deviceLine(line []byte) ([]byte, error) {
-	if g.decoder != nil && bytes.HasPrefix(line, []byte(rpc1.Prefix)) {
-		message, err := g.decoder.Decode(line)
-		if err != nil {
-			return nil, g.rejectRecord(err)
+	if bytes.HasPrefix(line, []byte(rpc1.Prefix)) {
+		switch {
+		case g.decoder != nil:
+			message, err := g.decoder.Decode(line)
+			if err != nil {
+				return nil, g.rejectRecord(err)
+			}
+			return append(g.observe(message), '\r', '\n'), nil
+		case g.armed && g.resetting():
+			g.dropped++
+			return nil, nil
+		case g.armed:
+			return nil, g.rejectRecord(errNoSession)
 		}
-		return append(g.observe(message), '\r', '\n'), nil
 	}
 	body := bytes.TrimRight(line, "\r\n")
 	observed := g.observe(body)
@@ -286,6 +315,9 @@ func (g *controlGate) observe(message []byte) []byte {
 	found, lastChallenge, newest := g.answer(reply.Method, reply.ID)
 	if !found {
 		return message
+	}
+	if newest {
+		g.endDropWindow()
 	}
 	// The device reset when it read the request; records before this reply
 	// were the old session's.
@@ -339,10 +371,12 @@ func (g *controlGate) observe(message []byte) []byte {
 		if g.logger != nil {
 			g.logger.Error("rpc1_unavailable", "reason", reason, "effect", "requests requiring rpc1 will be refused")
 		}
+		g.armed = false // The client holds the envelope and reads the records.
 		return message
 	}
 	g.decoder = session
 	g.encoder = session
+	g.armed = true
 	if g.logger != nil {
 		g.logger.Info("rpc1_ready")
 	}
@@ -410,6 +444,7 @@ func withoutMsgFmt(message []byte) []byte {
 func (w *siteClientWriter) copyControl(src io.Reader, g *controlGate) error {
 	r := bufio.NewReaderSize(src, MaxSiteLine)
 	locked := false
+	defer g.endDropWindow()
 	defer func() {
 		if locked {
 			w.mu.Unlock()

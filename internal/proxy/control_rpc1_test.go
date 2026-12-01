@@ -916,3 +916,144 @@ func TestRPC1ChallengeFromLatestRequest(t *testing.T) {
 		t.Fatalf("an older challenge opened a session: %s", got)
 	}
 }
+
+// pipeBridge runs bridgeControl between two pipes and returns the client's
+// and the device's ends.
+func pipeBridge(t *testing.T, g *controlGate) (app, device net.Conn) {
+	t.Helper()
+	app, local := net.Pipe()
+	remote, device := net.Pipe()
+	done := make(chan bridgeResult, 1)
+	go func() { done <- bridgeControl(local, remote, local, true, g, nil) }()
+	t.Cleanup(func() {
+		app.Close()
+		device.Close()
+		<-done
+	})
+	return app, device
+}
+
+// The device may send A's verify reply and a record under A before it reads
+// B, already forwarded. A is superseded, so its records are dropped until B's
+// reply; the client never sees one, and the connection stays open.
+func TestRPC1SupersededSessionRecordsDropped(t *testing.T) {
+	var logs testlog.Buffer
+	h := newGateHarness(t)
+	h.g.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	h.verified(harnessSecret(9))
+	h.send(`{"id":3,"method":"get_verify_str"}`)
+	h.receive(fmt.Sprintf(`{"jsonrpc":"2.0","method":"get_verify_str","result":{"str":%q},"code":0,"id":3}`, harnessChallenge))
+	h.send(verifyRequest(4))
+	h.send(`{"id":5,"method":"get_verify_str"}`)
+	secret := harnessSecret(0)
+	h.receive(h.verifyReply(4, secret))
+	device := rpc1device.Derive(secret)
+	for seq := range uint64(2) {
+		if got := h.receive(device.ToClient(seq+1, `{"Event":"PiStatus"}`)); got != "" {
+			t.Fatalf("superseded record forwarded as %q", got)
+		}
+	}
+	h.receive(fmt.Sprintf(`{"jsonrpc":"2.0","method":"get_verify_str","result":{"str":%q},"code":0,"id":5}`, harnessChallenge))
+	if !logged(logs.String(), `"level":"WARN","msg":"rpc1_record_dropped"`, `"reason":"superseded_session"`, `"records":2`) {
+		t.Fatalf("logs: %s", logs.String())
+	}
+	next := harnessSecret(1)
+	h.send(verifyRequest(6))
+	if got := h.receive(h.verifyReply(6, next)); strings.Contains(got, "msg_fmt") {
+		t.Fatalf("no session after the drop window: %s", got)
+	}
+	if got := h.receive(rpc1device.Derive(next).ToClient(1, `{"Event":"PiStatus"}`)); got != `{"Event":"PiStatus"}` {
+		t.Fatalf("event %q", got)
+	}
+}
+
+// The same order through the bridge, with a superseded record longer than a
+// site line: the client's next line is B's reply.
+func TestRPC1SupersededRecordBridgeSendsJSON(t *testing.T) {
+	g := newControlGate(nil)
+	h := &gateHarness{t: t, g: g}
+	h.verified(harnessSecret(9))
+	app, device := pipeBridge(t, g)
+	secret := harnessSecret(0)
+	reply := h.verifyReply(4, secret)
+	challenge := fmt.Sprintf(`{"jsonrpc":"2.0","method":"get_verify_str","result":{"str":%q},"code":0,"id":5}`, harnessChallenge)
+	go func() {
+		r := bufio.NewReader(device)
+		for range 2 {
+			if _, err := r.ReadString('\n'); err != nil {
+				return
+			}
+		}
+		event := fmt.Sprintf(`{"Event":"PiStatus","pad":%q}`, strings.Repeat("p", 4*MaxSiteLine))
+		_, _ = io.WriteString(device, reply+"\r\n"+rpc1device.Derive(secret).ToClient(1, event)+challenge+"\r\n")
+		_, _ = io.Copy(io.Discard, r)
+	}()
+	if _, err := io.WriteString(app, verifyRequest(4)+"\r\n"+`{"id":5,"method":"get_verify_str"}`+"\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	r := bufio.NewReader(app)
+	for _, want := range []string{reply, challenge} {
+		line, err := r.ReadString('\n')
+		if err != nil || line != want+"\r\n" {
+			t.Fatalf("client read %.200q, %v; want %.200q", line, err, want)
+		}
+	}
+}
+
+// Once the proxy has held a session, a record with none and no reset
+// awaiting its reply closes the connection instead of reaching the client.
+func TestRPC1RecordWithoutSessionCloses(t *testing.T) {
+	var logs testlog.Buffer
+	g := newControlGate(slog.New(slog.NewJSONHandler(&logs, nil)))
+	h := &gateHarness{t: t, g: g}
+	secret := harnessSecret(0)
+	h.verified(secret)
+	h.send(`{"id":3,"method":"get_verify_str"}`)
+	app, device := pipeBridge(t, g)
+	go func() {
+		_, _ = io.WriteString(device, fmt.Sprintf(`{"jsonrpc":"2.0","method":"get_verify_str","result":{"str":%q},"code":0,"id":3}`+"\r\n", harnessChallenge))
+		_, _ = io.WriteString(device, rpc1device.Derive(secret).ToClient(1, `{"Event":"PiStatus"}`))
+	}()
+	go func() { _, _ = io.Copy(io.Discard, device) }()
+	_ = app.SetReadDeadline(time.Now().Add(10 * time.Second))
+	r := bufio.NewReader(app)
+	if line, err := r.ReadString('\n'); err != nil || !strings.Contains(line, `"get_verify_str"`) {
+		t.Fatalf("reset reply %q, %v", line, err)
+	}
+	if line, err := r.ReadString('\n'); !errors.Is(err, io.EOF) {
+		t.Fatalf("read %q, %v; want the connection closed", line, err)
+	}
+	if !logged(logs.String(), `"level":"WARN","msg":"rpc1_record_rejected"`, `"reason":"rpc1: no session"`) {
+		t.Fatalf("logs: %s", logs.String())
+	}
+}
+
+// When unwrapping fails the client holds the envelope, so the device's
+// records reach it unchanged, whether or not the proxy held a session before.
+func TestRPC1UnwrapFailureForwardsRecords(t *testing.T) {
+	stranger, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, before := range []bool{false, true} {
+		h := newGateHarness(t)
+		if before {
+			h.verified(harnessSecret(9))
+		}
+		h.challenge(3)
+		h.send(verifyRequest(4))
+		secret := harnessSecret(0)
+		data, err := rpc1device.Wrap(&stranger.PublicKey, secret, harnessChallenge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply := fmt.Sprintf(`{"jsonrpc":"2.0","method":"verify_client","result":{"key_envelope":{"version":1,"wrap":"RSA-OAEP-SHA256","kdf":"HKDF-SHA256","cipher":"AES-128-GCM","data":%q,"msg_fmt":"rpc1"}},"code":0,"id":4}`, data)
+		if got := h.receive(reply); got != reply {
+			t.Fatalf("reply changed: %s", got)
+		}
+		record := strings.TrimSuffix(rpc1device.Derive(secret).ToClient(1, `{"Event":"PiStatus"}`), "\r\n")
+		if got := h.receive(record); got != record {
+			t.Fatalf("held a session before %v: record became %q", before, got)
+		}
+	}
+}
