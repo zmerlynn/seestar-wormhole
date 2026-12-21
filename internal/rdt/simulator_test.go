@@ -21,6 +21,7 @@ type pair struct {
 	timers   [2]*sim.Timer[delivery]
 	network  *sim.Network
 	link     sim.Link
+	ackLink  *sim.Link // owner 1's sends, when set
 	output   [2][]byte
 	failures []string
 	maxUsage [2]Usage
@@ -56,6 +57,9 @@ func (p *pair) step(i int, e Event, now core.Instant) {
 		switch a.Kind {
 		case Send:
 			l := p.link
+			if i == 1 && p.ackLink != nil {
+				l = *p.ackLink
+			}
 			// Network and owner scheduler advance separately. Preserve the exact send
 			// instant by adding its offset from the network's current virtual clock.
 			l.Delay += now.Sub(p.network.Scheduler.Now())
