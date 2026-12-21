@@ -40,6 +40,7 @@ func (x *IOTCIO) Run(ctx context.Context, actions <-chan iotc.Action, emit func(
 		cancel()
 		return
 	}
+	requestReadBuffer(udp, x.Logger, &readBufferLogged)
 	defer func() {
 		cancel()
 		udp.Close()
