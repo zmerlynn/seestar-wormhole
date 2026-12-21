@@ -706,7 +706,7 @@ func mergeRange(rs []Range, r Range) []Range {
 	at := -1
 	kept := rs[:0]
 	for _, x := range rs {
-		if x.End.Next().Less(r.Start) || r.End.Next().Less(x.Start) {
+		if apart(x, r) || apart(r, x) {
 			kept = append(kept, x)
 			continue
 		}
@@ -722,6 +722,10 @@ func mergeRange(rs []Range, r Range) []Range {
 	kept[at] = r
 	return kept
 }
+
+// apart reports a gap between a's end and b's start. Overlap is checked before
+// the successor, which wraps to zero past the last sequence.
+func apart(a, b Range) bool { return a.End.Less(b.Start) && a.End.Next() != b.Start }
 func minSequence(a, b Sequence) Sequence {
 	if b.Less(a) {
 		return b

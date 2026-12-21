@@ -88,16 +88,49 @@ func TestSACKMergesTouchingRanges(t *testing.T) {
 	}
 }
 
+// maxSeq is the last sequence; Next wraps it to zero.
+var maxSeq = Sequence{Low: 0xf0000000, High: 0xffffffff}
+
+// seqAdd steps s forward n times, stopping at maxSeq.
+func seqAdd(s Sequence, n uint32) Sequence {
+	for ; n > 0 && s != maxSeq; n-- {
+		s = s.Next()
+	}
+	return s
+}
+
+// startAt makes base, past zero, the next expected sequence.
+func startAt(m *Machine, base Sequence) {
+	if base == (Sequence{}) {
+		return
+	}
+	prev := Sequence{Low: base.Low - 1, High: base.High}
+	if base.Low == 0 {
+		prev = Sequence{Low: 0xf0000000, High: base.High - 1}
+	}
+	m.lastContiguous, m.ackNext, m.nextRead = prev, base, base
+}
+
+func receiveAt(s Sequence) Event {
+	e := incoming(Data, 0, "x")
+	e.Packet.Sequence = s
+	return e
+}
+
 // Every reported range is held, above the contiguous point, ascending and
-// disjoint, whatever the arrival pattern.
+// disjoint with a gap, whatever the arrival pattern. Bases near the end of the
+// sequence space cross the Low wrap and reach maxSeq itself.
 func TestSACKRangeProperties(t *testing.T) {
-	for seed := range uint64(64) {
+	bases := []Sequence{{}, {Low: 0xf0000000 - 300, High: 7}, {Low: 0xf0000000 - 600, High: 0xffffffff}}
+	for seed := range uint64(96) {
+		base := bases[seed%3]
 		rng := rand.New(rand.NewPCG(seed, 7))
 		m := newMachine(t, nil)
 		ready(t, m)
+		startAt(m, base)
 		now := core.Instant(0)
 		next := uint32(0)
-		sacks, multi := 0, 0
+		sacks, multi, top := 0, 0, false
 		for range 400 {
 			now = now.Add(time.Duration(rng.IntN(4000)) * time.Microsecond)
 			var e Event
@@ -112,7 +145,8 @@ func TestSACKRangeProperties(t *testing.T) {
 					s = next - uint32(rng.IntN(8))
 				}
 				next = max(next, s) + uint32(rng.IntN(2))
-				e = incoming(Data, s, "x")
+				e = receiveAt(seqAdd(base, s))
+				top = top || e.Packet.Sequence == maxSeq
 			}
 			for _, rs := range sackRanges(t, m.Step(e, now)) {
 				sacks++
@@ -123,7 +157,7 @@ func TestSACKRangeProperties(t *testing.T) {
 					t.Fatalf("seed %d: %d ranges", seed, len(rs))
 				}
 				for i, r := range rs {
-					if !m.lastContiguous.Less(r.Start) || r.End.Less(r.Start) || i > 0 && !rs[i-1].End.Less(r.Start) {
+					if !m.lastContiguous.Less(r.Start) || r.End.Less(r.Start) || i > 0 && (!rs[i-1].End.Less(r.Start) || rs[i-1].End.Next() == r.Start) {
 						t.Fatalf("seed %d: ranges %v contiguous %v", seed, rs, m.lastContiguous)
 					}
 					for s := r.Start; ; s = s.Next() {
@@ -145,8 +179,58 @@ func TestSACKRangeProperties(t *testing.T) {
 				}
 			}
 		}
-		if seed == 0 && (sacks == 0 || multi == 0) {
-			t.Fatal("no multi-range SACK2 generated", sacks, multi)
+		if seed < 3 && (sacks == 0 || multi == 0) {
+			t.Fatal("no multi-range SACK2 generated", seed, sacks, multi)
+		}
+		if seed == 2 && !top {
+			t.Fatal("seed 2 never reached the last sequence")
+		}
+	}
+}
+
+// Ranges that overlap or touch at the Low wrap and at maxSeq merge.
+func TestMergeRangeAtSequenceEnd(t *testing.T) {
+	e1 := Sequence{Low: 0xefffffff, High: 0xffffffff}
+	h := Sequence{Low: 0xf0000000, High: 4}
+	h1 := Sequence{Low: 0, High: 5}
+	for _, tc := range []struct{ have, add, want []Range }{
+		{[]Range{{e1, maxSeq}}, []Range{{e1, e1}}, []Range{{e1, maxSeq}}},
+		{[]Range{{e1, e1}}, []Range{{e1, maxSeq}}, []Range{{e1, maxSeq}}},
+		{[]Range{{maxSeq, maxSeq}}, []Range{{e1, e1}}, []Range{{e1, maxSeq}}},
+		{[]Range{{e1, e1}}, []Range{{maxSeq, maxSeq}}, []Range{{e1, maxSeq}}},
+		{[]Range{{h, h}}, []Range{{h1, h1}}, []Range{{h, h1}}},
+		{[]Range{{h1, h1}}, []Range{{h, h}}, []Range{{h, h1}}},
+		{[]Range{{h, h}}, []Range{{h1.Next(), h1.Next()}}, []Range{{h, h}, {h1.Next(), h1.Next()}}},
+	} {
+		got := slices.Clone(tc.have)
+		for _, r := range tc.add {
+			got = mergeRange(got, r)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%v + %v = %v, want %v", tc.have, tc.add, got, tc.want)
+		}
+	}
+}
+
+// A duplicate below a reported range ending at maxSeq does not repeat it.
+func TestSACKDuplicateAtSequenceEnd(t *testing.T) {
+	m := newMachine(t, nil)
+	ready(t, m)
+	e1, e3 := Sequence{Low: 0xefffffff, High: 0xffffffff}, Sequence{Low: 0xeffffffd, High: 0xffffffff}
+	startAt(m, e3)
+	at := func(ms int) core.Instant { return core.Instant(time.Duration(ms) * time.Millisecond) }
+	m.Step(receiveAt(e1), at(1))
+	m.Step(receiveAt(maxSeq), at(2))
+	var got [][]Range
+	for i := range 3 {
+		got = append(got, sackRanges(t, m.Step(receiveAt(e1), at(10+5*i)))...)
+	}
+	if len(got) == 0 {
+		t.Fatal("no SACK2")
+	}
+	for _, rs := range got {
+		if !slices.Equal(rs, []Range{{e1, maxSeq}}) {
+			t.Fatalf("ranges %v", got)
 		}
 	}
 }
