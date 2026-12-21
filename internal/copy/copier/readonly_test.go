@@ -62,7 +62,7 @@ func TestWritesPanicWhenReadOnly(t *testing.T) {
 	for name, f := range map[string]func(){
 		"copier.Sweep":       func() { c.Sweep() },
 		"copier.removeTemps": func() { removeTemps(c.root, nil) },
-		"copier.Run":         func() { c.Run(t.Context(), device(nil), 1, []plan.Decision{d}, func(Result) {}) },
+		"copier.Run":         func() { _, _ = c.Run(t.Context(), device(nil), nil, 1, []plan.Decision{d}, func(Result) {}) },
 		"copier.download":    func() { c.download(t.Context(), device(nil), d, "copied") },
 		"copier.adopt":       func() { c.adopt(t.Context(), d) },
 		"copier.record":      func() { c.record(d, strings.Repeat("a", 64), "copied") },

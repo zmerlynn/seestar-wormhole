@@ -17,8 +17,32 @@ import (
 	"github.com/zmerlynn/seestar-wormhole/internal/copy/guard"
 )
 
-// statusNotADirectory is STATUS_NOT_A_DIRECTORY ([MS-ERREF] 2.3.1).
-const statusNotADirectory = 0xC0000103
+// NTSTATUS values ([MS-ERREF] 2.3.1).
+const (
+	statusNotADirectory         = 0xC0000103
+	statusNetworkNameDeleted    = 0xC00000C9
+	statusUserSessionDeleted    = 0xC0000203
+	statusNetworkSessionExpired = 0xC000035C
+)
+
+// Lost reports whether err, from a call on an [SMB] session, says that the
+// session itself is gone, not just the call: the connection broke, timed
+// out (go-smb2 gives a server 30 seconds to send each packet) or was
+// closed, or the server ended the session or disconnected the share. Every
+// later call on that session fails too. A refusal of one file, such as one
+// not found or not allowed, is not a lost session.
+func Lost(err error) bool {
+	if _, ok := errors.AsType[*protocol.TransportError](err); ok || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	if rerr, ok := errors.AsType[*protocol.ResponseError](err); ok {
+		switch rerr.Code {
+		case statusNetworkNameDeleted, statusUserSessionDeleted, statusNetworkSessionExpired:
+			return true
+		}
+	}
+	return false
+}
 
 // SMB is a Session on the telescope's share, through go-smb2.
 //

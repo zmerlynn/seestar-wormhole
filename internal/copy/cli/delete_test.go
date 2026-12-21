@@ -717,7 +717,7 @@ func TestDeletePreviewsWithoutForce(t *testing.T) {
 		if calls, _ := s.counts(); calls != 0 {
 			t.Errorf("%q: %d remove calls, want none", extra, calls)
 		}
-		logs = append(logs, regexp.MustCompile(`time=\S+ |elapsed=\S+`).ReplaceAllString(stderr, ""))
+		logs = append(logs, regexp.MustCompile(`time=\S+ |elapsed=\S+| transfer=\S+`).ReplaceAllString(stderr, ""))
 	}
 	if logs[0] != logs[1] {
 		t.Errorf("plain delete logged\n%s\n--dry-run logged\n%s", logs[0], logs[1])
