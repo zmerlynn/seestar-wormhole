@@ -615,7 +615,7 @@ WARN record listed above, without summary counts.
 | `bytes` | Bytes downloaded: the sizes of the copied and replaced files. |
 | `elapsed` | The pass's duration, as a Go duration such as `3.502s` or `2m5.1s`. |
 | `rate` | `bytes` over `elapsed`, in MiB/s, such as `8.7MiB/s`. Left out when nothing was downloaded. |
-| `transfer` | The time files were downloading, from the first download's start to the last one's end: `elapsed` without connecting and listing, but with any stalls and reconnects. Left out when nothing was downloaded. |
+| `transfer` | The time files were downloading, from the first download's start to the last one's end, failed ones included: `elapsed` without connecting, listing, or adopting before or after the downloads, but with any stalls and reconnects. Left out when nothing was downloaded. |
 | `transfer_rate` | `bytes` over `transfer`, in MiB/s. Left out when nothing was downloaded. A `transfer_rate` far below the usual with `stalls` above 0 is a link that stalled. |
 | `stalls` | Times the connection was [lost](#a-failed-pass) while files downloaded, each counted once however many files it cut off. |
 | `reconnects` | Lost connections replaced by a new one. One less than `stalls` when the pass ended on a loss it could not replace. |

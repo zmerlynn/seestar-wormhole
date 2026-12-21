@@ -69,7 +69,8 @@ type Summary struct {
 	Bytes   int64
 	Elapsed time.Duration
 	// Transfer is the time from the first download's start to the last
-	// one's end: Elapsed without connecting and listing.
+	// one's end, as [copier.Stats] has it: Elapsed without connecting,
+	// listing, or adopting before or after the downloads.
 	Transfer time.Duration
 	// Stalls counts the sessions lost while files downloaded, and
 	// Reconnects those replaced; see [copier.Stats].
@@ -333,7 +334,6 @@ func (s *syncer) pass(ctx context.Context) (sum Summary) {
 		return next, nil
 	}
 	// Each file is logged as it finishes, not at the end of the pass.
-	transfer := time.Now()
 	var stats copier.Stats
 	stats, err = s.copier.Run(ctx, sess, redial, s.opts.Workers, decisions, func(r copier.Result) {
 		if h := s.opts.Hooks.Done; h != nil {
@@ -365,7 +365,7 @@ func (s *syncer) pass(ctx context.Context) (sum Summary) {
 		}
 		s.log.Info("file "+string(r.Record.How), args...)
 	})
-	sum.Transfer = time.Since(transfer)
+	sum.Transfer = stats.Transfer
 	sum.Stalls, sum.Reconnects = stats.Stalls, stats.Reconnects
 	if ctx.Err() == nil {
 		sum.Err = err

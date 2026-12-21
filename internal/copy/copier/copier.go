@@ -210,6 +210,10 @@ type Stats struct {
 	// Stalls counts the sessions found lost, each once however many
 	// files it cut off; Reconnects those replaced by a new one.
 	Stalls, Reconnects int
+	// Transfer is the time from the first download's start to the last
+	// one's end, every attempt counted, whether it worked or not, and
+	// adoptions not.
+	Transfer time.Duration
 }
 
 // ErrLost is the cause of a [Copier.Run] that lost its session maxLosses
@@ -273,11 +277,15 @@ func (c *Copier) Run(ctx context.Context, sess remote.Session, redial func(conte
 					return
 				}
 				var r Result
+				start := time.Now()
 				if err := guard.Run(c.log, "copying "+j.d.Path, func() error {
 					r = c.do(ctx, sess, j.d)
 					return nil
 				}); err != nil {
 					r = Result{Decision: j.d, Err: err}
+				}
+				if j.d.Kind != plan.Adopt {
+					l.downloaded(start, time.Now())
 				}
 				if !l.finished(ctx, j, gen, r) {
 					continue
@@ -291,6 +299,7 @@ func (c *Copier) Run(ctx context.Context, sess remote.Session, redial func(conte
 		})
 	}
 	wg.Wait()
+	l.stats.Transfer = l.last.Sub(l.first)
 	return l.stats, l.err
 }
 
@@ -321,8 +330,23 @@ type link struct {
 	// redials the redials tried in the whole run.
 	losses, redials int
 	stats           Stats
+	// first and last bound the download attempts.
+	first, last time.Time
 	// err ends the run: no job starts once it is set.
 	err error
+}
+
+// downloaded widens the bounds of the download attempts to one from
+// start to end.
+func (l *link) downloaded(start, end time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.first.IsZero() || start.Before(l.first) {
+		l.first = start
+	}
+	if end.After(l.last) {
+		l.last = end
+	}
 }
 
 // take returns the next job and the session to do it over, and false once

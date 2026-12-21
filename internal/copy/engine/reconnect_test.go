@@ -517,3 +517,47 @@ func (s firstSession) Open(ctx context.Context, p string) (remote.File, error) {
 	}
 	return s.Session.Open(ctx, p)
 }
+
+// transfer runs from the first download's start to the last one's end:
+// an adoption after it is not counted.
+func TestTransferIsDownloadsOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mtime := time.Now().Add(-time.Hour)
+		files := fstest.MapFS{
+			"MyWorks/a.fit": {Data: []byte("aaaa"), ModTime: mtime},
+			"MyWorks/b.fit": {Data: []byte("bbbb"), ModTime: mtime},
+		}
+		o := syncOptions(t, files, nil)
+		o.Workers = 1
+		dial := o.Dial
+		o.Dial = func(ctx context.Context, endpoint string) (remote.Session, error) {
+			s, err := dial(ctx, endpoint)
+			return slowOpen{s}, err
+		}
+		had := filepath.Join(o.Dest, "MyWorks", "b.fit")
+		if err := os.MkdirAll(filepath.Dir(had), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(had, []byte("bbbb"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(had, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		// The adoption's result takes 5 s to report, inside the copier's
+		// run as a slow hash would be.
+		o.Hooks.Done = func(r copier.Result) {
+			if r.Decision.Kind == plan.Adopt {
+				time.Sleep(5 * time.Second)
+			}
+		}
+		var sum Summary
+		o.Hooks.PassDone = func(s Summary) { sum = s }
+		if err := RunSync(t.Context(), o, discard); err != nil {
+			t.Fatalf("RunSync: %v", err)
+		}
+		if sum.Copied != 1 || sum.Adopted != 1 || sum.Transfer != time.Second {
+			t.Errorf("summary: got %d copied, %d adopted, transfer %v; want 1, 1 and 1s", sum.Copied, sum.Adopted, sum.Transfer)
+		}
+	})
+}
