@@ -468,3 +468,52 @@ func TestReconnectLimitClosesTheSession(t *testing.T) {
 	})
 }
 
+// A file's own failure is its result even when another worker replaces
+// the session before it is reported: only a lost or closed session is
+// tried again.
+func TestFileErrorAcrossAReconnect(t *testing.T) {
+	files := fstest.MapFS{"MyWorks/b.fit": file("bbbb"), "MyWorks/c.fit": file("cccc")}
+	bOpened, redialed := make(chan struct{}), make(chan struct{})
+	d := &dials{files: files}
+	o := syncOptions(t, files, nil)
+	o.Workers = 2
+	o.Dial = func(ctx context.Context, endpoint string) (remote.Session, error) {
+		s, err := d.dial(ctx, endpoint)
+		if d.count() > 1 {
+			close(redialed)
+			return s, err
+		}
+		return firstSession{s, bOpened, redialed}, err
+	}
+	var sum Summary
+	o.Hooks.PassDone = func(s Summary) { sum = s }
+	if err := RunSync(t.Context(), o, discard); err == nil || err.Error() != "failed files: 1" {
+		t.Fatalf("RunSync: got %v, want failed files: 1", err)
+	}
+	if len(sum.Failed) != 1 || sum.Failed[0].Path != "MyWorks/b.fit" || !strings.Contains(sum.Failed[0].Reason, "permission denied") {
+		t.Errorf("Failed: got %+v, want MyWorks/b.fit refused", sum.Failed)
+	}
+	if sum.Copied != 1 || sum.Stalls != 1 || sum.Reconnects != 1 {
+		t.Errorf("summary: got %+v, want c copied over one reconnect", sum)
+	}
+}
+
+// firstSession refuses b.fit once the session is replaced, and times out
+// on c.fit once b.fit is being opened.
+type firstSession struct {
+	remote.Session
+	bOpened, redialed chan struct{}
+}
+
+func (s firstSession) Open(ctx context.Context, p string) (remote.File, error) {
+	switch p {
+	case "MyWorks/b.fit":
+		close(s.bOpened)
+		<-s.redialed
+		return nil, &fs.PathError{Op: "open", Path: p, Err: fs.ErrPermission}
+	case "MyWorks/c.fit":
+		<-s.bOpened
+		return nil, fmt.Errorf("open %q: %w", p, readTimeout)
+	}
+	return s.Session.Open(ctx, p)
+}

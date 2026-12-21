@@ -223,8 +223,8 @@ var ErrLost = errors.New("lost the connection to the device")
 // after the last. Decisions of other kinds are left out. A failure is in
 // its file's result and does not stop the others.
 //
-// A file that fails because its session was lost ([remote.Lost]), or that
-// fails in any way on a session found lost meanwhile, is not a result yet.
+// A file that fails because its session was lost ([remote.Lost]), or
+// because a session found lost meanwhile was closed, is not a result yet.
 // The first worker to find a session lost logs it and calls redial, which
 // ends that session and returns a new one; the other workers wait for it,
 // then go on over the new session. Each such file gets one more attempt,
@@ -346,7 +346,8 @@ func (l *link) take() (job, remote.Session, int, bool) {
 }
 
 // finished reports whether r, the result of j over session gen, is j's
-// result. When r failed because gen was lost, it replaces the session if
+// result. When r failed because gen was lost, or was closed once replaced,
+// it replaces the session if
 // gen is still the current one, then puts j back to try again over the new
 // one, unless this was j's second attempt, and returns false.
 func (l *link) finished(ctx context.Context, j job, gen int, r Result) bool {
@@ -362,7 +363,10 @@ func (l *link) finished(ctx context.Context, j job, gen int, r Result) bool {
 		}
 		return true
 	}
-	if gen == l.gen && !remote.Lost(r.Err) {
+	// A session replaced meanwhile was closed, which fails its calls as
+	// closed: fs.ErrClosed from a fake or a go-smb2 file. Any other
+	// failure is the file's own, whichever session it came from.
+	if !remote.Lost(r.Err) && (gen == l.gen || !errors.Is(r.Err, fs.ErrClosed)) {
 		return true
 	}
 	if gen == l.gen {
