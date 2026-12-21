@@ -388,13 +388,16 @@ func (c *controller) passing() bool {
 }
 
 // dialPass opens a pass's session, which starts the pass, at the target's
-// endpoint now.
+// endpoint now. A session that replaces one the pass lost while it copies
+// ([engine.Reconnecting]) changes only the contact, and the pass goes on
+// showing its copying.
 //
 // Locks are taken in this order: admit, then c.mu, as everywhere in the
 // server. admit is released before the target is asked and the session
 // dialed, and nothing that ends a pass takes it.
 func (c *controller) dialPass(ctx context.Context, endpoint string) (remote.Session, error) {
-	if c.admit != nil {
+	again := engine.Reconnecting(ctx)
+	if c.admit != nil && !again {
 		if c.admitting != nil {
 			c.admitting()
 		}
@@ -407,12 +410,14 @@ func (c *controller) dialPass(ctx context.Context, endpoint string) (remote.Sess
 	// it had, so the target followed below is the one the session reaches.
 	c.pass = true
 	if ctx.Err() == nil {
-		last, contact := st.last, st.contact
-		*st = status{state: stConnecting, endpoint: st.endpoint, folder: st.folder, interval: st.interval, once: st.once, last: last, contact: contact}
+		if !again {
+			last, contact := st.last, st.contact
+			*st = status{state: stConnecting, endpoint: st.endpoint, folder: st.folder, interval: st.interval, once: st.once, last: last, contact: contact}
+		}
 		st.contact = "connecting"
 	}
 	c.mu.Unlock()
-	if c.admit != nil {
+	if c.admit != nil && !again {
 		c.admit.Unlock()
 	}
 	t, err := c.follow(endpoint)
@@ -434,9 +439,12 @@ func (c *controller) dialPass(ctx context.Context, endpoint string) (remote.Sess
 	if ctx.Err() != nil {
 		return sess, err
 	}
-	if err != nil {
+	switch {
+	case err != nil:
 		st.unreachable, st.reachErr, st.contact = true, err, "err"
-	} else {
+	case again:
+		st.contact = "ok"
+	default:
 		st.state, st.contact = stListing, "ok"
 	}
 	return sess, err
@@ -541,6 +549,9 @@ func (c *controller) hooks(ctx context.Context) engine.Hooks {
 				st.state = stListFail
 			case sum.Err != nil && st.unreachable:
 				st.state = stUnreachable
+			case errors.Is(sum.Err, copier.ErrLost):
+				// The telescope kept dropping the connection mid-copy.
+				st.state, st.reachErr = stUnreachable, sum.Err
 			case sum.Err != nil:
 				st.state = stListFail
 			case len(sum.Failed) > 0:
