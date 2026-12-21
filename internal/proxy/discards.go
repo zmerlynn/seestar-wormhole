@@ -47,6 +47,7 @@ func (x *stack) flushDiscardSummary() {
 			x.discardCount([3]int{27, 28, 131}[i], n)
 		}
 	}
+	x.linkSummary()
 }
 
 func (x *stack) discardCount(rule int, total uint64) {

@@ -1,0 +1,91 @@
+package proxy
+
+import (
+	"bytes"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zmerlynn/seestar-wormhole/internal/core"
+	"github.com/zmerlynn/seestar-wormhole/internal/p2ptunnel"
+	"github.com/zmerlynn/seestar-wormhole/internal/rdt"
+)
+
+func TestLinkSummary(t *testing.T) {
+	var logs bytes.Buffer
+	work := make(chan func(core.Instant), 4)
+	work <- nil
+	work <- nil
+	x := &stack{f: &factory{s: &Session{logger: slog.New(slog.NewJSONHandler(&logs, nil)), work: work}}, secureTX: make(chan []byte, 16)}
+	x.initDiscardSummary(0)
+	x.reliable, _ = rdt.New(runtimeRDTConfig())
+	x.reliable.Step(rdt.Event{Kind: rdt.Start}, 0)
+	x.reliable.Step(rdt.Event{Kind: rdt.Receive, Packet: rdt.Packet{Type: rdt.Heartbeat, Version: 5, ID: 9}}, 0)
+	x.reliable.Step(rdt.Event{Kind: rdt.Receive, Packet: rdt.Packet{Type: rdt.HeartbeatACK, Version: 5, ID: 1}}, 0)
+	if x.reliable.Status() != rdt.Established {
+		t.Fatal("rdt not established")
+	}
+	x.discardSummary(core.Instant(discardInterval))
+	if logs.Len() != 0 {
+		t.Fatalf("idle interval logged: %s", &logs)
+	}
+	for _, p := range []rdt.Packet{
+		{Type: rdt.Data, Version: 5, ID: 1, Transmissions: 1, Payload: []byte("a")},
+		{Type: rdt.Data, Version: 5, ID: 1, Sequence: rdt.Sequence{Low: 2}, Transmissions: 2, Payload: []byte("c")},
+	} {
+		x.reliable.Step(rdt.Event{Kind: rdt.Receive, Packet: p}, 0)
+	}
+	x.channels[3] = &stream{port: 445, rx: make(chan delivery, 1)}
+	x.applyTunnelAction(p2ptunnel.Action{Kind: p2ptunnel.WriteLocal, Channel: 3, Data: make([]byte, 1000)}, nil)
+	x.linkBytes(3, 1, 10)
+	x.linkWork()
+	x.now = core.Instant(time.Millisecond)
+	x.rdtAction(rdt.Action{Kind: rdt.Send, Data: []byte{1}})
+	x.linkSendComplete(core.Instant(3 * time.Millisecond))
+	x.discardSummary(core.Instant(2 * discardInterval))
+	line := logs.String()
+	for _, want := range []string{
+		`"level":"INFO","msg":"transport_link_summary"`,
+		`"data_in_order":1,"data_gap_open":1,"data_gap_fill":0`,
+		`"reorder_1":0,"reorder_2_8":0,"reorder_9_64":0,"reorder_65_up":0`,
+		`"data_tx_1":1,"data_tx_2":1,"data_tx_3_up":0`,
+		`"dup_in_rx":0,"dup_below_read":0`,
+		`"ack2_sent":1,"sack2_sent":0,"ack2_duplicate":0,"ack_fallback":0`, // the gap flushes the pending ACK2
+		`"ack_delay_p50_ms":0,"ack_delay_p99_ms":0,"ack_delay_max_ms":0`,
+		`"send_done_max_ms":2`,
+		`"controls_deferred":0,"ack_merge_lost":0`,
+		`"work_queue_peak":2,"secure_tx_peak":1`,
+		`"rto_ms":500,"device_in_flight":2`,
+		`"port_445_rx_bytes":1000,"port_445_tx_bytes":10`,
+	} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("summary lacks %s: %s", want, line)
+		}
+	}
+	if strings.Count(line, "transport_link_summary") != 1 || strings.Contains(line, "transport_discard_summary") {
+		t.Fatalf("summary count: %s", line)
+	}
+	logs.Reset()
+	x.discardSummary(core.Instant(3 * discardInterval))
+	if logs.Len() != 0 {
+		t.Fatalf("idle interval after traffic logged: %s", &logs)
+	}
+}
+
+func TestLinkSendRing(t *testing.T) {
+	x := &stack{secureTX: make(chan []byte, 16)}
+	x.linkSendComplete(5) // no outstanding Send
+	for i := range 40 {
+		x.linkSend(core.Instant(i))
+	}
+	if x.link.sendLen != len(x.link.sendAt) {
+		t.Fatalf("ring len %d", x.link.sendLen)
+	}
+	for range 40 {
+		x.linkSendComplete(core.Instant(100))
+	}
+	if x.link.sendLen != 0 || x.link.sendDone.Count() != len(x.link.sendAt) || x.link.sendDone.Max() != 100 {
+		t.Fatalf("ring len=%d samples=%d max=%v", x.link.sendLen, x.link.sendDone.Count(), x.link.sendDone.Max())
+	}
+}
