@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -160,7 +161,7 @@ func TestReconnectMidPass(t *testing.T) {
 	}
 	checkCopied(t, o, files, "MyWorks/a.fit", "MyWorks/b.fit", "MyWorks/c.fit", "MyWorks/d.fit", "MyWorks/e.fit")
 	out := logs()
-	want := `level=WARN msg="connection lost; reconnecting" path=MyWorks/c.fit bytes=2 size=4 reconnect=1 error="download: stopped after 2 of 4 bytes: connection error: read tcp: read: connection timed out"`
+	want := `level=WARN msg="connection lost; reconnecting" path=MyWorks/c.fit bytes=2 size=4 reconnect=1 error=` + strconv.Quote("download: stopped after 2 of 4 bytes: "+readTimeout.Error())
 	if !strings.Contains(out, want) || strings.Count(out, "connection lost") != 1 {
 		t.Errorf("log: want one line\n%s\ngot\n%s", want, out)
 	}

@@ -62,7 +62,7 @@ func TestFailuresShowTheirText(t *testing.T) {
 	// The folder's own name, not the whole path, which a native
 	// system's log quotes and escapes.
 	for where, text := range map[string]string{"log": e.logs.String(), "Activity": activity.String()} {
-		for _, s := range []string{"FOLDER-SENTINEL-9", "permission denied", "dial tcp 192.0.2.77:445: connection refused", "lookup telescope.invalid on 192.0.2.53:53: no such host", state.ErrLocked.Error()} {
+		for _, s := range []string{"FOLDER-SENTINEL-9", "permission denied", refused.Error(), "lookup telescope.invalid on 192.0.2.53:53: no such host", state.ErrLocked.Error()} {
 			if !strings.Contains(text, s) {
 				t.Errorf("%s lacks %q:\n%s", where, s, text)
 			}

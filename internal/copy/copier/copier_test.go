@@ -210,7 +210,7 @@ func TestSweepSkipsUnreadableFolder(t *testing.T) {
 	}{
 		{name: "permission denied", deny: "MyWorks/lost+found", err: fs.ErrPermission},
 		{name: "permission denied at the top", deny: ".", err: fs.ErrPermission, want: "remove leftover temporary files in"},
-		{name: "other error", deny: "MyWorks/lost+found", err: syscall.EIO, want: "open MyWorks/lost+found: input/output error"},
+		{name: "other error", deny: "MyWorks/lost+found", err: syscall.EIO, want: "open MyWorks/lost+found: " + syscall.EIO.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			orig := rootFS

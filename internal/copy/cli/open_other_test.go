@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -62,7 +63,7 @@ func TestLaunchFails(t *testing.T) {
 		cmd  *exec.Cmd
 		want string
 	}{
-		{exec.Command("/nonexistent/opener"), `level=WARN msg="could not open a browser" error="fork/exec /nonexistent/opener: no such file or directory"`},
+		{exec.Command("/nonexistent/opener"), `level=WARN msg="could not open a browser" error="fork/exec /nonexistent/opener: ` + syscall.ENOENT.Error() + `"`},
 		{exec.Command("/bin/sh", "-c", "exit 3"), `level=WARN msg="could not open a browser" error="exit status 3"`},
 		{exec.Command("/bin/sh", "-c", "exit 0"), ""},
 	} {
