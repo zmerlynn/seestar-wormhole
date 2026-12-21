@@ -36,6 +36,19 @@ func (e *endedError) Error() string {
 	return fmt.Sprintf("it ended after %d of its %d bytes", e.got, e.size)
 }
 
+// stoppedError is what [hashExactly] returns for a copy that failed with
+// err after got of its size bytes.
+type stoppedError struct {
+	got, size int64
+	err       error
+}
+
+func (e *stoppedError) Error() string {
+	return fmt.Sprintf("stopped after %d of %d bytes: %v", e.got, e.size, e.err)
+}
+
+func (e *stoppedError) Unwrap() error { return e.err }
+
 // errLocalChanged reports a local file that ended early as it was hashed.
 var errLocalChanged = errors.New("the local file changed while it was checked")
 
@@ -222,7 +235,7 @@ func hashExactly(ctx context.Context, w io.Writer, src io.WriterTo, size int64) 
 	h := sha256.New()
 	lw := &limitWriter{ctx: ctx, w: io.MultiWriter(w, h), left: size}
 	if _, err := src.WriteTo(lw); err != nil {
-		return "", fmt.Errorf("stopped after %d of %d bytes: %w", size-lw.left, size, err)
+		return "", &stoppedError{got: size - lw.left, size: size, err: err}
 	}
 	if lw.left != 0 {
 		return "", &endedError{got: size - lw.left, size: size}

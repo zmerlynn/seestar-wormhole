@@ -41,11 +41,18 @@ func decision(kind plan.Kind, p string, size int64) plan.Decision {
 	return plan.Decision{Kind: kind, Path: p, Size: size, ModTime: deviceMTime}
 }
 
+// errNoRedial is what run's redial returns: its tests never lose a
+// session.
+var errNoRedial = errors.New("no redial in this test")
+
 // run calls c.Run and returns the results it was given, in the order of
 // their paths in ds.
 func run(c *Copier, ctx context.Context, sess remote.Session, workers int, ds []plan.Decision) []Result {
 	var results []Result
-	c.Run(ctx, sess, workers, ds, func(r Result) { results = append(results, r) })
+	noRedial := func(context.Context) (remote.Session, error) { return nil, errNoRedial }
+	if err := c.Run(ctx, sess, noRedial, workers, ds, func(r Result) { results = append(results, r) }); err != nil {
+		panic(err)
+	}
 	slices.SortStableFunc(results, func(a, b Result) int {
 		at := slices.IndexFunc(ds, func(d plan.Decision) bool { return d.Path == a.Decision.Path })
 		bt := slices.IndexFunc(ds, func(d plan.Decision) bool { return d.Path == b.Decision.Path })

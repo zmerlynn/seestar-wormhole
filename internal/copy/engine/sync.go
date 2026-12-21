@@ -40,7 +40,9 @@ type SyncOptions struct {
 	FirstPassAge time.Duration
 	// Workers is how many files are copied at once.
 	Workers int
-	// Dial opens a pass's session.
+	// Dial opens a pass's session, and, if a pass loses its session while
+	// it downloads ([remote.Lost]), the one that replaces it, which
+	// [Reconnecting] tells apart.
 	Dial func(ctx context.Context, endpoint string) (remote.Session, error)
 	// Hooks report the passes' progress; a dry run calls only Listed,
 	// ToCopy and Decided.
@@ -71,10 +73,13 @@ type Summary struct {
 	// copy failed, as they finished. After a stop it also has the files
 	// cut off or not started.
 	Failed []Failure
-	// Err is why the pass ended before copying anything: the session or
-	// the listing failed, or, at a pass after the first, the folder lock
-	// was held (wrapping state.ErrFolderLocked) or the destination was
-	// removed.
+	// Err is why the pass ended early: before copying anything, the
+	// session or the listing failed, or, at a pass after the first, the
+	// folder lock was held (wrapping state.ErrFolderLocked) or the
+	// destination was removed; or, while it downloaded, its session was
+	// lost and could not be replaced, or was lost too often (wrapping
+	// copier.ErrLost). Files the lost session left unfinished are then
+	// not in Failed.
 	Err error
 }
 
@@ -277,7 +282,8 @@ type syncer struct {
 // listing reaches it, calls the hooks but PassDone, and returns the summary, which also counts what
 // the includes left out, once every worker is joined. The caller logs the
 // summary and calls PassDone. If the session or a listing fails, nothing
-// is copied.
+// is copied. A session lost while files download is closed and dialed
+// again, as [copier.Copier.Run] says.
 func (s *syncer) pass(ctx context.Context) (sum Summary) {
 	start := time.Now()
 	defer func() { sum.Elapsed = time.Since(start) }()
@@ -288,7 +294,13 @@ func (s *syncer) pass(ctx context.Context) (sum Summary) {
 		sum.Err = diagnostic.At("connect", fmt.Errorf("connect to %s: %w", s.opts.Endpoint, err))
 		return sum
 	}
-	defer sess.Close()
+	// A lost session is replaced while files download: sess is the
+	// current one, or nil once one ended and none replaced it.
+	defer func() {
+		if sess != nil {
+			sess.Close()
+		}
+	}()
 	// A failed listing still logs and counts what it skipped before failing.
 	decisions, counts, sel, err := s.decide(ctx, sess, "skipped")
 	sum.Skipped, sum.Unmatched = len(sel.Skipped), sel.Unmatched
@@ -304,8 +316,18 @@ func (s *syncer) pass(ctx context.Context) (sum Summary) {
 	if h := s.opts.Hooks.Planned; h != nil {
 		h(downloads(decisions))
 	}
+	redial := func(ctx context.Context) (remote.Session, error) {
+		sess.Close()
+		sess = nil
+		next, err := s.opts.Dial(context.WithValue(ctx, reconnectKey{}, true), s.opts.Endpoint)
+		if err != nil {
+			return nil, diagnostic.At("connect", fmt.Errorf("reconnect to %s: %w", s.opts.Endpoint, err))
+		}
+		sess = next
+		return next, nil
+	}
 	// Each file is logged as it finishes, not at the end of the pass.
-	s.copier.Run(ctx, sess, s.opts.Workers, decisions, func(r copier.Result) {
+	err = s.copier.Run(ctx, sess, redial, s.opts.Workers, decisions, func(r copier.Result) {
 		if h := s.opts.Hooks.Done; h != nil {
 			h(r)
 		}
@@ -335,8 +357,24 @@ func (s *syncer) pass(ctx context.Context) (sum Summary) {
 		}
 		s.log.Info("file "+string(r.Record.How), args...)
 	})
+	if ctx.Err() == nil {
+		sum.Err = err
+	}
 	sum.Waiting = counts.Wait
 	return sum
+}
+
+// reconnectKey marks the context of a [SyncOptions.Dial] call that
+// replaces a lost session; see [Reconnecting].
+type reconnectKey struct{}
+
+// Reconnecting reports whether ctx is that of a [SyncOptions.Dial] call
+// that replaces a session lost while a pass downloaded, rather than one
+// that starts a pass. The pass's listing is done then, and its downloads
+// go on over the new session.
+func Reconnecting(ctx context.Context) bool {
+	v, _ := ctx.Value(reconnectKey{}).(bool)
+	return v
 }
 
 // logPass logs the pass line of sum.

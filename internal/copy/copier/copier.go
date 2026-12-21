@@ -33,7 +33,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/zmerlynn/seestar-wormhole/internal/copy/guard"
@@ -199,12 +198,35 @@ type Result struct {
 	Elapsed time.Duration
 }
 
+// maxLosses is how many lost sessions in a row, with no file downloaded
+// in between, end a [Copier.Run]. A slow link loses a session now and
+// then, and a new one carries on; three in a row, each after up to
+// go-smb2's 30-second wait for a packet, mean the device is not delivering
+// at all, and the next pass will try again.
+const maxLosses = 3
+
+// ErrLost is the cause of a [Copier.Run] that lost its session maxLosses
+// times in a row with no file downloaded.
+var ErrLost = errors.New("lost the connection to the device")
+
 // Run carries out the Copy, Replace and Adopt decisions in ds, with up to
 // workers files at a time (at least one) over the one session sess, and
 // calls done with each one's result as soon as that file finishes, so in
 // the order files finish. Calls to done never overlap, and Run returns
-// after the last. Decisions of other kinds are left out. Each file gets one
-// attempt: a failure is in its result and does not stop the others.
+// after the last. Decisions of other kinds are left out. A failure is in
+// its file's result and does not stop the others.
+//
+// A file that fails because its session was lost ([remote.Lost]), or that
+// fails in any way on a session found lost meanwhile, is not a result yet.
+// The first worker to find a session lost logs it and calls redial, which
+// ends that session and returns a new one; the other workers wait for it,
+// then go on over the new session. Each such file gets one more attempt,
+// and its result is the outcome of that: a file whose second attempt is
+// cut off again fails. Run ends with an error once redial fails or
+// maxLosses sessions in a row are lost with no file downloaded in between
+// ([ErrLost]): the other files not finished by then, started or not, get
+// no result.
+// Calls to redial never overlap.
 //
 // A Copy, with or without Overwrite, is recorded as copied and a Replace as
 // replaced; both rename over whatever is at the path. An Adopt hashes the
@@ -213,41 +235,43 @@ type Result struct {
 //
 // Once ctx is done, reads stop, their temporary files are removed and
 // nothing is recorded for them, and files not yet started are not started.
-// Run returns when every started file has finished. A file already renamed
-// into place is still recorded. Run waits for calls on sess to return; as
-// [remote.Session] says, ending the session is what bounds a call the
-// server does not answer.
+// Run returns when every started file has finished, with every file in a
+// result. A file already renamed into place is still recorded. Run waits
+// for calls on sess to return; as [remote.Session] says, ending the session
+// is what bounds a call the server does not answer.
 //
 // Run must not be called again until it returns.
-func (c *Copier) Run(ctx context.Context, sess remote.Session, workers int, ds []plan.Decision, done func(Result)) {
+func (c *Copier) Run(ctx context.Context, sess remote.Session, redial func(context.Context) (remote.Session, error),
+	workers int, ds []plan.Decision, done func(Result)) error {
 	readonly.Check("copier.Run")
-	var jobs []plan.Decision
+	l := &link{sess: sess, redial: redial, log: c.log}
 	for _, d := range ds {
 		switch d.Kind {
 		case plan.Copy, plan.Replace, plan.Adopt:
-			jobs = append(jobs, d)
+			l.jobs = append(l.jobs, job{d: d})
 		}
 	}
-	// Each worker takes the next job by index; mu keeps calls to done
-	// from overlapping.
-	var next atomic.Int64
+	// mu keeps calls to done from overlapping.
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	for range min(max(workers, 1), len(jobs)) {
+	for range min(max(workers, 1), len(l.jobs)) {
 		wg.Go(func() {
 			// A panic in a download fails that file, as any error does.
 			defer guard.Recover(c.log, "copying")
 			for {
-				i := int(next.Add(1) - 1)
-				if i >= len(jobs) {
+				j, sess, gen, ok := l.take()
+				if !ok {
 					return
 				}
 				var r Result
-				if err := guard.Run(c.log, "copying "+jobs[i].Path, func() error {
-					r = c.do(ctx, sess, jobs[i])
+				if err := guard.Run(c.log, "copying "+j.d.Path, func() error {
+					r = c.do(ctx, sess, j.d)
 					return nil
 				}); err != nil {
-					r = Result{Decision: jobs[i], Err: err}
+					r = Result{Decision: j.d, Err: err}
+				}
+				if !l.finished(ctx, j, gen, r) {
+					continue
 				}
 				func() {
 					mu.Lock()
@@ -258,6 +282,114 @@ func (c *Copier) Run(ctx context.Context, sess remote.Session, workers int, ds [
 		})
 	}
 	wg.Wait()
+	return l.err
+}
+
+// job is a decision for [Copier.Run], and whether a lost session already
+// cut it off once.
+type job struct {
+	d     plan.Decision
+	again bool
+}
+
+// link is the session a [Copier.Run] downloads over, and the files still
+// to do.
+type link struct {
+	redial func(context.Context) (remote.Session, error)
+	log    *slog.Logger
+
+	mu   sync.Mutex
+	sess remote.Session
+	// gen counts the sessions replaced, so a worker can tell whether the
+	// one it used is still current.
+	gen  int
+	jobs []job
+	// next is the index of the next job in jobs to start; retry holds jobs
+	// to try again, which start first.
+	next  int
+	retry []job
+	// losses counts the sessions lost since a file last downloaded, and
+	// redials those replaced in the whole run.
+	losses, redials int
+	// err ends the run: no job starts once it is set.
+	err error
+}
+
+// take returns the next job and the session to do it over, and false once
+// there is none or the run has ended.
+func (l *link) take() (job, remote.Session, int, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.err != nil {
+		return job{}, nil, 0, false
+	}
+	if len(l.retry) > 0 {
+		j := l.retry[0]
+		l.retry = l.retry[1:]
+		return j, l.sess, l.gen, true
+	}
+	if l.next >= len(l.jobs) {
+		return job{}, nil, 0, false
+	}
+	l.next++
+	return l.jobs[l.next-1], l.sess, l.gen, true
+}
+
+// finished reports whether r, the result of j over session gen, is j's
+// result. When r failed because gen was lost, it replaces the session if
+// gen is still the current one, then puts j back to try again over the new
+// one, unless this was j's second attempt, and returns false.
+func (l *link) finished(ctx context.Context, j job, gen int, r Result) bool {
+	if ctx.Err() != nil {
+		// After a stop, every file is a result, whatever cut it off.
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if r.Err == nil {
+		if j.d.Kind != plan.Adopt {
+			l.losses = 0
+		}
+		return true
+	}
+	if gen == l.gen && !remote.Lost(r.Err) {
+		return true
+	}
+	if gen == l.gen {
+		l.lost(ctx, j, r.Err)
+	}
+	switch {
+	case j.again:
+		return true
+	case l.err != nil:
+		return false
+	}
+	l.retry = append(l.retry, job{d: j.d, again: true})
+	return false
+}
+
+// lost replaces the current session, which cut off j with err, or ends
+// the run. The caller holds l.mu, so the other workers wait for the new
+// session.
+func (l *link) lost(ctx context.Context, j job, err error) {
+	l.gen++
+	if l.losses++; l.losses >= maxLosses {
+		l.err = fmt.Errorf("%w %d times in a row with no file copied: %w", ErrLost, l.losses, err)
+		return
+	}
+	l.redials++
+	var got int64
+	if s, ok := errors.AsType[*stoppedError](err); ok {
+		got = s.got
+	}
+	l.log.Warn("connection lost; reconnecting", "path", j.d.Path, "bytes", got, "size", j.d.Size, "reconnect", l.redials, "error", err)
+	sess, rerr := l.redial(ctx)
+	switch {
+	case rerr != nil && ctx.Err() == nil:
+		l.err = rerr
+	case rerr == nil:
+		l.sess = sess
+	}
 }
 
 // do carries out one decision.
