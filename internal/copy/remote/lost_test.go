@@ -28,7 +28,7 @@ func TestLost(t *testing.T) {
 		{&net.OpError{Op: "write", Net: "tcp", Err: net.ErrClosed}, true},
 		{&protocol.ResponseError{Code: statusNetworkNameDeleted}, true},
 		{&protocol.ResponseError{Code: statusUserSessionDeleted}, true},
-		{fmt.Errorf("open: %w", &protocol.ResponseError{Code: statusNetworkSessionExpired}), true},
+		{&fs.PathError{Op: "open", Path: "a.fit", Err: &protocol.ResponseError{Code: statusNetworkSessionExpired}}, true},
 		{&protocol.ResponseError{Code: 0xC0000034}, false}, // STATUS_OBJECT_NAME_NOT_FOUND
 		{&protocol.ResponseError{Code: 0xC0000022}, false}, // STATUS_ACCESS_DENIED
 		{&fs.PathError{Op: "open", Path: "a.fit", Err: fs.ErrNotExist}, false},
