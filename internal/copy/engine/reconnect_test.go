@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
+	"time"
 
 	"github.com/hirochachacha/go-smb2/v2/x/protocol"
 
@@ -340,4 +342,70 @@ func TestNoReconnectForFileErrors(t *testing.T) {
 		t.Errorf("summary: got %+v, want 2 copied and 3 failed", sum)
 	}
 	checkCopied(t, o, files, "MyWorks/a.fit", "MyWorks/e.fit")
+}
+
+// slowOpen is a session that takes a second to open each file.
+type slowOpen struct{ remote.Session }
+
+func (s slowOpen) Open(ctx context.Context, p string) (remote.File, error) {
+	time.Sleep(time.Second)
+	return s.Session.Open(ctx, p)
+}
+
+// The pass line counts the lost sessions and the reconnects, and gives
+// the rate over the time files downloaded beside the one over the whole
+// pass, which here spends as long listing.
+func TestPassLineCountsStalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := fstest.MapFS{}
+		for _, n := range "abcde" {
+			// The bubble's clock starts in 2000, before oldMTime.
+			files[fmt.Sprintf("MyWorks/%c.fit", n)] = &fstest.MapFile{Data: []byte(strings.Repeat(string(n), 4<<20)), ModTime: time.Now().Add(-time.Hour)}
+		}
+		d := &dials{files: files, faults: first(map[string]remote.Fault{"MyWorks/c.fit": {After: 2, ReadErr: readTimeout}})}
+		o := syncOptions(t, files, nil)
+		o.Workers = 1
+		o.Dial = func(ctx context.Context, endpoint string) (remote.Session, error) {
+			s, err := d.dial(ctx, endpoint)
+			return slowWalk{slowOpen{s}}, err
+		}
+		var sum Summary
+		o.Hooks.PassDone = func(s Summary) { sum = s }
+		log, logs := logBuffer()
+		if err := RunSync(t.Context(), o, log); err != nil {
+			t.Fatalf("RunSync: %v", err)
+		}
+		// Six opens, c's twice, take 6 s; the listing of six entries as long.
+		want := `msg="pass done" copied=5 replaced=0 adopted=0 waiting=0 failed=0 skipped=0 unmatched=0 bytes=20971520 elapsed=12s rate=1.7MiB/s transfer=6s transfer_rate=3.3MiB/s stalls=1 reconnects=1` + "\n"
+		if out := logs(); !strings.Contains(out, want) {
+			t.Errorf("log: want\n%s\ngot\n%s", want, out)
+		}
+		if sum.Stalls != 1 || sum.Reconnects != 1 || sum.Transfer != 6*time.Second {
+			t.Errorf("summary: got %d stalls, %d reconnects and %v transferring, want 1, 1 and 6s", sum.Stalls, sum.Reconnects, sum.Transfer)
+		}
+	})
+}
+
+// A lost session that cannot be replaced is a stall with no reconnect.
+func TestPassLineCountsFailedReconnect(t *testing.T) {
+	files := fiveFiles()
+	d := &dials{
+		files:  files,
+		faults: first(map[string]remote.Fault{"MyWorks/c.fit": {After: 3, ReadErr: readTimeout}}),
+		dialErr: func(n int) error {
+			if n > 1 {
+				return errors.New("no route")
+			}
+			return nil
+		},
+	}
+	o := syncOptions(t, files, nil)
+	o.Dial, o.Workers = d.dial, 1
+	log, logs := logBuffer()
+	if err := RunSync(t.Context(), o, log); err == nil {
+		t.Fatal("RunSync: got no error, want the failed reconnect")
+	}
+	if out := logs(); !strings.Contains(out, ` stalls=1 reconnects=0 error="reconnect to device:445: no route"`) {
+		t.Errorf("log: want stalls=1 reconnects=0 on the pass line, got\n%s", out)
+	}
 }

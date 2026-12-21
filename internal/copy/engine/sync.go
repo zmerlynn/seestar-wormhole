@@ -68,6 +68,12 @@ type Summary struct {
 	// Bytes are the bytes copied and replaced.
 	Bytes   int64
 	Elapsed time.Duration
+	// Transfer is the time from the first download's start to the last
+	// one's end: Elapsed without connecting and listing.
+	Transfer time.Duration
+	// Stalls counts the sessions lost while files downloaded, and
+	// Reconnects those replaced; see [copier.Stats].
+	Stalls, Reconnects int
 	// Failed has each file that failed: first those the decisions refused,
 	// such as a bad name or a case clash, in path order, then those whose
 	// copy failed, as they finished. After a stop it also has the files
@@ -327,7 +333,9 @@ func (s *syncer) pass(ctx context.Context) (sum Summary) {
 		return next, nil
 	}
 	// Each file is logged as it finishes, not at the end of the pass.
-	err = s.copier.Run(ctx, sess, redial, s.opts.Workers, decisions, func(r copier.Result) {
+	transfer := time.Now()
+	var stats copier.Stats
+	stats, err = s.copier.Run(ctx, sess, redial, s.opts.Workers, decisions, func(r copier.Result) {
 		if h := s.opts.Hooks.Done; h != nil {
 			h(r)
 		}
@@ -357,6 +365,8 @@ func (s *syncer) pass(ctx context.Context) (sum Summary) {
 		}
 		s.log.Info("file "+string(r.Record.How), args...)
 	})
+	sum.Transfer = time.Since(transfer)
+	sum.Stalls, sum.Reconnects = stats.Stalls, stats.Reconnects
 	if ctx.Err() == nil {
 		sum.Err = err
 	}
@@ -385,6 +395,14 @@ func (s *syncer) logPass(ctx context.Context, sum Summary) {
 	if sum.Bytes > 0 && sum.Elapsed > 0 {
 		args = append(args, "rate", fmt.Sprintf("%.1fMiB/s", float64(sum.Bytes)/(1<<20)/sum.Elapsed.Seconds()))
 	}
+	// transfer_rate is bytes over the time files downloaded, Transfer, so a
+	// long listing does not hide a slow link; it includes the time stalls
+	// and reconnects took.
+	if sum.Bytes > 0 && sum.Transfer > 0 {
+		args = append(args, "transfer", sum.Transfer.Round(time.Millisecond),
+			"transfer_rate", fmt.Sprintf("%.1fMiB/s", float64(sum.Bytes)/(1<<20)/sum.Transfer.Seconds()))
+	}
+	args = append(args, "stalls", sum.Stalls, "reconnects", sum.Reconnects)
 	switch {
 	case ctx.Err() != nil:
 		s.log.Info("pass stopped", args...)

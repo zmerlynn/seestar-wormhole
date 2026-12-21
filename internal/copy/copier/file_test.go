@@ -50,7 +50,7 @@ var errNoRedial = errors.New("no redial in this test")
 func run(c *Copier, ctx context.Context, sess remote.Session, workers int, ds []plan.Decision) []Result {
 	var results []Result
 	noRedial := func(context.Context) (remote.Session, error) { return nil, errNoRedial }
-	if err := c.Run(ctx, sess, noRedial, workers, ds, func(r Result) { results = append(results, r) }); err != nil {
+	if _, err := c.Run(ctx, sess, noRedial, workers, ds, func(r Result) { results = append(results, r) }); err != nil {
 		panic(err)
 	}
 	slices.SortStableFunc(results, func(a, b Result) int {

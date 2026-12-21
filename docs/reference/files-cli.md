@@ -520,7 +520,7 @@ time=2026-11-02T03:10:00.115Z level=INFO msg="listing the share"
 time=2026-11-02T03:10:00.118Z level=INFO msg=skipped path=log exclude=/log
 time=2026-11-02T03:10:01.620Z level=INFO msg="file copied" path="MyWorks/M 31/light_002.fit" size=16000000 elapsed=1.497s
 time=2026-11-02T03:10:03.290Z level=INFO msg="file copied" path="MyWorks/M 31/light_003.fit" size=16000000 elapsed=1.668s
-time=2026-11-02T03:10:03.502Z level=INFO msg="pass done" copied=2 replaced=0 adopted=0 waiting=1 failed=0 skipped=1 unmatched=0 bytes=32000000 elapsed=3.502s rate=8.7MiB/s
+time=2026-11-02T03:10:03.502Z level=INFO msg="pass done" copied=2 replaced=0 adopted=0 waiting=1 failed=0 skipped=1 unmatched=0 bytes=32000000 elapsed=3.502s rate=8.7MiB/s transfer=3.384s transfer_rate=9.0MiB/s stalls=0 reconnects=0
 ```
 
 The format is logfmt-like `key=value` pairs, as Go's `log/slog` text handler
@@ -615,6 +615,10 @@ WARN record listed above, without summary counts.
 | `bytes` | Bytes downloaded: the sizes of the copied and replaced files. |
 | `elapsed` | The pass's duration, as a Go duration such as `3.502s` or `2m5.1s`. |
 | `rate` | `bytes` over `elapsed`, in MiB/s, such as `8.7MiB/s`. Left out when nothing was downloaded. |
+| `transfer` | The time files were downloading, from the first download's start to the last one's end: `elapsed` without connecting and listing, but with any stalls and reconnects. Left out when nothing was downloaded. |
+| `transfer_rate` | `bytes` over `transfer`, in MiB/s. Left out when nothing was downloaded. A `transfer_rate` far below the usual with `stalls` above 0 is a link that stalled. |
+| `stalls` | Times the connection was [lost](#a-failed-pass) while files downloaded, each counted once however many files it cut off. |
+| `reconnects` | Lost connections replaced by a new one. One less than `stalls` when the pass ended on a loss it could not replace. |
 
 Files that are done are not counted. A usage error is a single line naming the
 flag, the value it refused and the rule it broke, and the help command to run. It is a text line

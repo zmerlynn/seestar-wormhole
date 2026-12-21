@@ -205,6 +205,13 @@ type Result struct {
 // at all, and the next pass will try again.
 const maxLosses = 3
 
+// Stats counts what a [Copier.Run] met on the way.
+type Stats struct {
+	// Stalls counts the sessions found lost, each once however many
+	// files it cut off; Reconnects those replaced by a new one.
+	Stalls, Reconnects int
+}
+
 // ErrLost is the cause of a [Copier.Run] that lost its session maxLosses
 // times in a row with no file downloaded.
 var ErrLost = errors.New("lost the connection to the device")
@@ -240,9 +247,11 @@ var ErrLost = errors.New("lost the connection to the device")
 // for calls on sess to return; as [remote.Session] says, ending the session
 // is what bounds a call the server does not answer.
 //
+// Run returns the lost sessions it met and replaced.
+//
 // Run must not be called again until it returns.
 func (c *Copier) Run(ctx context.Context, sess remote.Session, redial func(context.Context) (remote.Session, error),
-	workers int, ds []plan.Decision, done func(Result)) error {
+	workers int, ds []plan.Decision, done func(Result)) (Stats, error) {
 	readonly.Check("copier.Run")
 	l := &link{sess: sess, redial: redial, log: c.log}
 	for _, d := range ds {
@@ -282,7 +291,7 @@ func (c *Copier) Run(ctx context.Context, sess remote.Session, redial func(conte
 		})
 	}
 	wg.Wait()
-	return l.err
+	return l.stats, l.err
 }
 
 // job is a decision for [Copier.Run], and whether a lost session already
@@ -309,8 +318,9 @@ type link struct {
 	next  int
 	retry []job
 	// losses counts the sessions lost since a file last downloaded, and
-	// redials those replaced in the whole run.
+	// redials the redials tried in the whole run.
 	losses, redials int
+	stats           Stats
 	// err ends the run: no job starts once it is set.
 	err error
 }
@@ -373,6 +383,7 @@ func (l *link) finished(ctx context.Context, j job, gen int, r Result) bool {
 // session.
 func (l *link) lost(ctx context.Context, j job, err error) {
 	l.gen++
+	l.stats.Stalls++
 	if l.losses++; l.losses >= maxLosses {
 		l.err = fmt.Errorf("%w %d times in a row with no file copied: %w", ErrLost, l.losses, err)
 		return
@@ -389,6 +400,7 @@ func (l *link) lost(ctx context.Context, j job, err error) {
 		l.err = rerr
 	case rerr == nil:
 		l.sess = sess
+		l.stats.Reconnects++
 	}
 }
 
