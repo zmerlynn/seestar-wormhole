@@ -19,26 +19,27 @@ type readBufferConn interface {
 	SyscallConn() (syscall.RawConn, error)
 }
 
-// requestReadBuffer asks for ReadBuffer and logs what the kernel granted, once
-// per once. A refusal is logged and leaves the system default in place.
+// requestReadBuffer asks for ReadBuffer. It logs the size the kernel granted
+// once per once, and every refusal, which leaves the system default in place.
 func requestReadBuffer(c readBufferConn, logger *slog.Logger, once *sync.Once) {
 	err := c.SetReadBuffer(ReadBuffer)
 	if logger == nil {
 		return
 	}
-	once.Do(func() {
-		granted := -1
+	granted := func() int {
+		n := -1
 		if rc, e := c.SyscallConn(); e == nil {
 			rc.Control(func(fd uintptr) {
-				if n, e := readBufferSize(fd); e == nil {
-					granted = n
+				if got, e := readBufferSize(fd); e == nil {
+					n = got
 				}
 			})
 		}
-		if err != nil {
-			logger.Warn("iotc_read_buffer", "requested", ReadBuffer, "granted", granted, "error", err.Error())
-			return
-		}
-		logger.Info("iotc_read_buffer", "requested", ReadBuffer, "granted", granted)
-	})
+		return n
+	}
+	if err != nil {
+		logger.Warn("iotc_read_buffer", "requested", ReadBuffer, "granted", granted(), "error", err.Error())
+		return
+	}
+	once.Do(func() { logger.Info("iotc_read_buffer", "requested", ReadBuffer, "granted", granted()) })
 }

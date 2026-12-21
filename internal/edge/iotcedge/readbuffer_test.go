@@ -61,3 +61,23 @@ func TestReadBufferRefusalIsNotFatal(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+// Success is logged once per process, but every refusal warns: a later
+// attempt that falls back to the default buffer is never silent.
+func TestReadBufferRefusalAfterSuccessWarns(t *testing.T) {
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	var logs bytes.Buffer
+	var once sync.Once
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	requestReadBuffer(udp, logger, &once)
+	requestReadBuffer(&refusingConn{UDPConn: udp}, logger, &once)
+	requestReadBuffer(&refusingConn{UDPConn: udp}, logger, &once)
+	requestReadBuffer(udp, logger, &once)
+	if strings.Count(logs.String(), `"level":"INFO"`) != 1 || strings.Count(logs.String(), `"level":"WARN"`) != 2 {
+		t.Fatalf("log = %s", &logs)
+	}
+}
