@@ -190,6 +190,8 @@ no `replace` directive, so x/net updates like any other dependency.
 
 See [NOTICE](../../NOTICE) for terms and [license generator notes](../../internal/licenses/README.md) for generation and integrity details.
 
+A dependency update that adds or removes a module or changes a license file, including a Dependabot pull request, needs a matching row change in NOTICE's module table and a rerun of `go run ./scripts/generate-licenses.go`, pushed to the same branch before merge; CI's `--check` fails until then.
+
 ## Project rules
 
 These apply to every change, whoever writes it.

@@ -58,6 +58,7 @@ func TestRIDHistoryBudgetFullLogPipe(t *testing.T) {
 	actions <- iotc.Action{Kind: iotc.Generate, Attempt: 9, Token: 17}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
+	readBufferLogged.Do(func() {}) // Only the exhaustion diagnostic reaches the sink.
 	done := make(chan iotc.Event, 1)
 	go func() {
 		var completion iotc.Event

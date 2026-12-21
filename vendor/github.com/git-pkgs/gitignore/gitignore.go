@@ -350,6 +350,12 @@ func (m *Matcher) AddPatterns(data []byte, dir string) {
 	m.addPatterns(data, dir, "")
 }
 
+// AddPatternsWithSource parses gitignore pattern lines from data, scopes them
+// to the given relative directory, and retains source as match provenance.
+func (m *Matcher) AddPatternsWithSource(data []byte, dir, source string) {
+	m.addPatterns(data, dir, source)
+}
+
 // AddFromFile reads a .gitignore file at the given absolute path and scopes
 // its patterns to the given relative directory. It uses the matcher's file-size
 // limit, if set, and records oversized files in Errors without applying any rules.
@@ -535,6 +541,9 @@ func (m *Matcher) addPatterns(data []byte, dir, source string) {
 	if dir != "" {
 		prefix = strings.Split(dir, "/")
 	}
+	// git skips a UTF-8 byte order mark at the start of an ignore file
+	// (skip_utf8_bom in dir.c), so it doesn't become part of the first line.
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	lineNum := 0
 	for len(data) > 0 {
 		var raw []byte

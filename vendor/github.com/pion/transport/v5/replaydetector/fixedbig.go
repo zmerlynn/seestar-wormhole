@@ -17,15 +17,12 @@ type fixedBigInt struct {
 
 // newFixedBigInt creates a new fix-sized multi-word int.
 func newFixedBigInt(n uint) *fixedBigInt {
-	chunkSize := (n + 63) / 64
-	if chunkSize == 0 {
-		chunkSize = 1
-	}
+	chunkSize := max((n+63)/64, 1)
 
 	return &fixedBigInt{
 		bits:    make([]uint64, chunkSize),
 		n:       n,
-		msbMask: (1 << (64 - n%64)) - 1,
+		msbMask: ^uint64(0) >> ((64 - n%64) % 64),
 	}
 }
 

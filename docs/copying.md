@@ -116,6 +116,11 @@ names another.
   temporary name next to where it will go, so nothing that watches for `.fit`
   files sees half a file. A file partly copied when copying stops is copied
   again next time.
+- **A lost connection reconnects.** If the connection to the telescope
+  drops or stalls mid-check, copying connects again and goes on, starting
+  the file it was on again from its beginning. If it can't connect, or the
+  connection drops three times with no file copied in between, the check
+  ends, and the next check tries again.
 - **Some names fail.** A name Windows can't store fails on Windows, and two
   names that differ only in upper and lower case fail everywhere. They are
   never renamed. See [names that fail](reference/files-cli.md#names-that-fail).

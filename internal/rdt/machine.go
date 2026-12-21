@@ -147,6 +147,7 @@ type Machine struct {
 	selective                                  bool
 	selectiveRange                             Range
 	selectiveHeader                            Packet
+	reported                                   []Range // ranges in the last SACK2, newest first
 	ackAt, lastACK                             core.Instant
 	rto, srtt, rttvar                          time.Duration
 	window, lossWindow                         int
@@ -154,6 +155,10 @@ type Machine struct {
 	hasLoss                                    bool
 	end, endSent                               bool
 	actions                                    []Action
+	link                                       LinkStats // interval counters, read by TakeLinkStats
+	highNext                                   Sequence  // successor of the highest DATA seen
+	ackWaitAt                                  core.Instant
+	ackWaiting                                 bool
 }
 
 // New validates explicit finite resource bounds before allocating queues.
@@ -328,10 +333,12 @@ func (m *Machine) send(p Packet) {
 	if !m.sendAvailable() {
 		// ACK/control retransmissions are unreliable and safely coalesce by type.
 		// DATA/FIN remain in tx: pump never calls send without a reserved slot.
+		m.link.Deferred++
 		for i, old := range m.controls {
 			if old.Type == p.Type {
 				if omitsACK(old, p) {
 					m.discards[1]++
+					m.link.LostMerges++
 				}
 				m.controls[i] = p
 				return
@@ -346,6 +353,18 @@ func (m *Machine) send(p Packet) {
 	b, err := p.Encode()
 	if err != nil {
 		panic("invalid internally constructed RDT packet")
+	}
+	switch p.Type {
+	case ACK2, SACK2, DataACK, UrgentACK:
+		if p.Type == ACK2 {
+			m.link.ACK2++
+		} else if p.Type == SACK2 {
+			m.link.SACK2++
+		}
+		if m.ackWaiting {
+			m.link.ACKDelay.Add(m.now.Sub(m.ackWaitAt))
+			m.ackWaiting = false
+		}
 	}
 	m.emit(Action{Kind: Send, Data: b})
 }
@@ -546,6 +565,14 @@ func (m *Machine) data(p Packet) {
 		m.discards[5]++
 		return
 	}
+	switch p.Transmissions {
+	case 1:
+		m.link.Transmissions[0]++
+	case 2:
+		m.link.Transmissions[1]++
+	default:
+		m.link.Transmissions[2]++
+	}
 	i, found := slices.BinarySearchFunc(m.rx, p.Sequence, func(p rxPacket, s Sequence) int {
 		if p.sequence == s {
 			return 0
@@ -555,6 +582,11 @@ func (m *Machine) data(p Packet) {
 		}
 		return 1
 	})
+	if found {
+		m.link.DuplicateHeld++
+	} else if p.Sequence.Less(m.nextRead) {
+		m.link.DuplicateRead++
+	}
 	if found || p.Sequence.Less(m.nextRead) {
 		m.discards[6]++
 	}
@@ -575,6 +607,11 @@ func (m *Machine) data(p Packet) {
 		node := rxPacket{sequence: p.Sequence, data: bytesCopy(p.Payload)}
 		m.rx = slices.Insert(m.rx, i, node)
 		m.rxBytes += len(p.Payload)
+		m.arrival(p)
+	}
+	if !m.ackWaiting {
+		m.ackWaiting = true
+		m.ackWaitAt = m.now
 	}
 	old := m.ackNext
 	if p.Sequence == m.ackNext {
@@ -611,6 +648,9 @@ func (m *Machine) aggregate(p Packet, old Sequence) {
 		m.cumulativeHeader = p
 		m.cumulativeHeader.Payload = nil
 		if p.Sequence.Less(old) || m.now.Sub(m.lastACK) >= 3*time.Millisecond {
+			if p.Sequence.Less(old) {
+				m.link.DuplicateACK2++
+			}
 			m.sendCumulative()
 			// The duplicate path increments pending progress after its immediate
 			// ACK, so the send-loop fallback repeats it (Receiver generation).
@@ -664,10 +704,78 @@ func (m *Machine) sendSelective() {
 	p.Version = Version
 	p.ID = m.remote
 	p.Sequence = m.lastContiguous
-	p.Payload, _ = (SACK{Count: 1, Entries: []Range{m.selectiveRange}}).Encode()
+	m.reported = m.sackRanges()
+	entries := slices.Clone(m.reported)
+	slices.SortFunc(entries, func(a, b Range) int {
+		if a.Start.Less(b.Start) {
+			return -1
+		}
+		return 1
+	})
+	p.Payload, _ = (SACK{Count: uint32(len(entries)), Entries: entries}).Encode()
 	m.send(p)
 	m.selective = false
 	m.lastACK = m.now
+}
+
+// sackRanges repeats up to three earlier reported ranges beside the current
+// run. The sender force-resends everything below each range start, so a lost or
+// coalesced SACK2 would otherwise resend bytes we already hold. A range starting
+// above lastContiguous is still held: rx keeps every packet past the contiguous
+// point until it is read. Touching ranges merge; the result is newest first and
+// goes on the wire in ascending order. With no earlier range this is the
+// native single range.
+func (m *Machine) sackRanges() []Range {
+	out := make([]Range, 1, 4)
+	out[0] = m.selectiveRange
+	for _, r := range m.reported {
+		if len(out) == 4 {
+			break
+		}
+		if m.lastContiguous.Less(r.Start) {
+			out = mergeRange(out, r)
+		}
+	}
+	return out
+}
+
+// mergeRange adds r to disjoint, non-adjacent ranges, joining every range it
+// touches at the position of the first.
+func mergeRange(rs []Range, r Range) []Range {
+	at := -1
+	kept := rs[:0]
+	for _, x := range rs {
+		if apart(x, r) || apart(r, x) {
+			kept = append(kept, x)
+			continue
+		}
+		r.Start, r.End = minSequence(r.Start, x.Start), maxSequence(r.End, x.End)
+		if at < 0 {
+			at = len(kept)
+			kept = append(kept, x)
+		}
+	}
+	if at < 0 {
+		return append(kept, r)
+	}
+	kept[at] = r
+	return kept
+}
+
+// apart reports a gap between a's end and b's start. Overlap is checked before
+// the successor, which wraps to zero past the last sequence.
+func apart(a, b Range) bool { return a.End.Less(b.Start) && a.End.Next() != b.Start }
+func minSequence(a, b Sequence) Sequence {
+	if b.Less(a) {
+		return b
+	}
+	return a
+}
+func maxSequence(a, b Sequence) Sequence {
+	if a.Less(b) {
+		return b
+	}
+	return a
 }
 
 // acknowledged applies exact/cumulative/inclusive selective semantics. Only
@@ -917,9 +1025,11 @@ func (m *Machine) timers() {
 	}
 	if m.ackAt != 0 && m.now >= m.ackAt {
 		if m.cumulative {
+			m.link.FallbackACKs++
 			m.sendCumulative()
 		}
 		if m.selective {
+			m.link.FallbackACKs++
 			m.sendSelective()
 		}
 		m.ackAt = 0

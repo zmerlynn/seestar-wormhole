@@ -21,9 +21,15 @@ var ErrDTLSQueueFull = errors.New("dtls: packet queue full")
 // ErrDTLSBudget means lifetime control traffic exhausted the local storage budget.
 var ErrDTLSBudget = errors.New("dtls: control traffic budget exhausted")
 
+// DTLSReceivePackets is the inbound queue depth. A bulk download arrives at
+// about 2,300 datagrams/s, and the Pion reader stalls whenever the session owner
+// falls behind; 512 slots cover about 220 ms. With the 32-slot outbound queue
+// this stays inside the DTLS layer's 1024-object, 8 MiB session reservation.
+const DTLSReceivePackets = 512
+
 // DTLSPackets connects Pion to IOTC datatype-1 datagrams without a UDP socket.
-// The owner calls Deliver and drains Outgoing. Queues hold at most 32*1388 bytes
-// each. There is one Pion reader/writer. Close unblocks reads and is idempotent.
+// The owner calls Deliver and drains Outgoing. The receive queue holds at most
+// 512*1388 bytes (694 KiB), the send queue 32*1388. There is one Pion reader/writer. Close unblocks reads and is idempotent.
 // The mutex protects closure, application admission and control accounting; never held over I/O.
 type DTLSPackets struct {
 	// Logger is installed by the owner before starting workers.
@@ -48,7 +54,7 @@ func NewDTLSPackets(mtu int) (*DTLSPackets, error) {
 	if mtu < 256 || mtu > profile.MaxDatagram {
 		return nil, errors.New("dtls: invalid MTU")
 	}
-	return &DTLSPackets{mtu: mtu, rx: make(chan []byte, 32), tx: make(chan []byte, 32), done: make(chan struct{}), readDeadline: deadline.New(), writeDeadline: deadline.New()}, nil
+	return &DTLSPackets{mtu: mtu, rx: make(chan []byte, DTLSReceivePackets), tx: make(chan []byte, 32), done: make(chan struct{}), readDeadline: deadline.New(), writeDeadline: deadline.New()}, nil
 }
 
 // Deliver copies one complete IOTC payload. The caller must fail the attempt on

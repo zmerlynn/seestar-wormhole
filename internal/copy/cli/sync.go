@@ -207,8 +207,12 @@ func runSync(ctx context.Context, o syncOptions, log *slog.Logger) error {
 		Interval: o.interval, Once: o.once, DryRun: o.dryRun,
 		ReadyAge: o.readyAge, FirstPassAge: o.firstPassAge, Workers: o.workers,
 		// When o.follow is set, the dial may reach the telescope at
-		// another address.
+		// another address. A session replaced mid-pass is not followed by
+		// a listing.
 		Dial: func(ctx context.Context, _ string) (remote.Session, error) {
+			if engine.Reconnecting(ctx) {
+				return followDial(ctx, o.follow, o.endpoint, log, dial)
+			}
 			return connect(ctx, o.follow, o.endpoint, log, dial)
 		},
 	}, log)

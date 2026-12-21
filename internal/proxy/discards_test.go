@@ -19,6 +19,8 @@ import (
 	"github.com/zmerlynn/seestar-wormhole/internal/edge"
 )
 
+// R028 needs a full receive queue, which before the handshake the 512-datagram
+// control budget no longer allows; the edge tests flood it after admission.
 func TestDTLSDiscardSummary(t *testing.T) {
 	// Literal RFC 6347 application and CCS records; both have epoch one.
 	app := []byte{23, 0xfe, 0xfd, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 42}
@@ -42,14 +44,6 @@ func TestDTLSDiscardSummary(t *testing.T) {
 			}
 			return err
 		}, nil},
-		{"R028", 1, func(p *edge.DTLSPackets) error {
-			for range 32 {
-				if err := p.Deliver(1, control); err != nil {
-					return err
-				}
-			}
-			return p.Deliver(1, control)
-		}, edge.ErrDTLSQueueFull},
 		{"R131", 2, func(p *edge.DTLSPackets) error {
 			if err := p.Deliver(1, control); err != nil {
 				return err
