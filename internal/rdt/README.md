@@ -87,6 +87,13 @@ The following local policies cover shutdown, receive pressure and retransmission
 - Urgent retries use a local minimum 20ms interval to avoid a zero-time loop.
 - A write flushes its accepted tail immediately; [ACK fallback](https://github.com/zmerlynn/seestar-spec/blob/v1/spec/transport/rdt/reliability.md#ack-generation) is scheduled
   100ms after pending work rather than worker polling.
+- A SACK2 carries up to four ranges, not the [single range](https://github.com/zmerlynn/seestar-spec/blob/v1/spec/transport/rdt/framing.md#data_sack2-payload)
+  the originals emit. The current range is joined by up to three ranges of the
+  previous SACK2 that are still above the contiguous point, merged where they
+  touch and sent in ascending order. The device resends every unacknowledged
+  packet below each range start, so a lost SACK2 no longer makes it resend
+  packets we already hold. The receiver's range loop is read from the native
+  code; multi-range SACK2 has not been tried against a device.
 - Packet fields are validated even if callers construct `Packet` directly,
   including [identity](https://github.com/zmerlynn/seestar-spec/blob/v1/spec/transport/rdt/session.md#connection-identity) and [acknowledgment](https://github.com/zmerlynn/seestar-spec/blob/v1/spec/transport/rdt/reliability.md#ack-processing-at-the-sender) checks before queue release.
   Unsent DATA cannot be released by an ACK; FIN requires its own sentinel ACK
