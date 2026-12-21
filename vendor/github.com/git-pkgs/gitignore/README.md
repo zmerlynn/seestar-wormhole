@@ -13,6 +13,14 @@ A Go library for matching paths against gitignore rules. Pattern matching uses a
 - Invalid pattern surfacing via `Errors()`
 - Fast rejection for literal names and suffix patterns like `*.log`
 
+## Installation
+
+```sh
+go get github.com/git-pkgs/gitignore
+```
+
+## Usage
+
 ```go
 import "github.com/git-pkgs/gitignore"
 ```
@@ -45,6 +53,13 @@ You can also add patterns to any matcher manually:
 ```go
 m.AddFromFile("/path/to/repo/src/.gitignore", "src")
 m.AddPatterns([]byte("*.log\nbuild/\n"), "")
+```
+
+When pattern bytes came from another filesystem, use `AddPatternsWithSource`
+to preserve the source label returned by `MatchDetail` and `Errors`:
+
+```go
+m.AddPatternsWithSource(data, "src", "src/.gitignore")
 ```
 
 To limit the bytes read from each ignore file, pass `MaxIgnoreFileSize` to any constructor or walk function:
@@ -125,4 +140,4 @@ go test -run '^$' -bench . -benchmem -count=10 -cpu=1
 
 ## License
 
-MIT
+[MIT](LICENSE).
