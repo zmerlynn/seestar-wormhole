@@ -386,6 +386,9 @@ func (l *link) lost(ctx context.Context, j job, err error) {
 	l.stats.Stalls++
 	if l.losses++; l.losses >= maxLosses {
 		l.err = fmt.Errorf("%w %d times in a row with no file copied: %w", ErrLost, l.losses, err)
+		// End the session, as redial would, so the calls other workers
+		// still wait on return and Run can end.
+		l.sess.Close()
 		return
 	}
 	l.redials++

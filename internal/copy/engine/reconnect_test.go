@@ -409,3 +409,62 @@ func TestPassLineCountsFailedReconnect(t *testing.T) {
 		t.Errorf("log: want stalls=1 reconnects=0 on the pass line, got\n%s", out)
 	}
 }
+
+// stallFirst is a session whose first Open waits until the session is
+// closed, then fails as a closed connection; every later Open fails with
+// a read timeout.
+type stallFirst struct {
+	remote.Session
+	mu     sync.Mutex
+	opened bool
+	once   sync.Once
+	done   chan struct{}
+}
+
+func newStallFirst(s remote.Session) *stallFirst {
+	return &stallFirst{Session: s, done: make(chan struct{})}
+}
+
+func (s *stallFirst) Open(ctx context.Context, p string) (remote.File, error) {
+	s.mu.Lock()
+	first := !s.opened
+	s.opened = true
+	s.mu.Unlock()
+	if !first {
+		return nil, fmt.Errorf("open %q: %w", p, readTimeout)
+	}
+	<-s.done
+	return nil, &protocol.TransportError{Err: net.ErrClosed}
+}
+
+func (s *stallFirst) Close() error {
+	s.once.Do(func() { close(s.done) })
+	return s.Session.Close()
+}
+
+// The loss that ends the pass closes the session, so a worker still
+// waiting on it returns and the pass ends, rather than waiting for a
+// session nothing will close.
+func TestReconnectLimitClosesTheSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := fiveFiles()
+		for _, f := range files {
+			f.ModTime = time.Now().Add(-time.Hour) // the bubble's clock starts in 2000
+		}
+		d := &dials{files: files}
+		o := syncOptions(t, files, nil)
+		o.Workers = 2
+		o.Dial = func(ctx context.Context, endpoint string) (remote.Session, error) {
+			s, err := d.dial(ctx, endpoint)
+			return newStallFirst(s), err
+		}
+		err := RunSync(t.Context(), o, discard)
+		if !errors.Is(err, copier.ErrLost) {
+			t.Fatalf("RunSync: got %v, want copier.ErrLost", err)
+		}
+		if n := d.count(); n != 3 {
+			t.Errorf("got %d dials, want 3", n)
+		}
+	})
+}
+
