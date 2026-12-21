@@ -738,7 +738,7 @@ In trail entries:
 | `lan_discovery_synthesized`, `lan_http_port` | WARN | Synthesized field names; missing HTTP 80 mapping |
 | `wildcard_bind_warning` | WARN | Exposed non-LAN interfaces/addresses and TCP mappings; advisory snapshot, excluding discovery UDP |
 | `transport_discard_summary` | WARN | Nonzero discard deltas per `rule` (audit row ID) and `count`, every ten seconds on the owner timer; release flushes the final interval |
-| `transport_link_summary` | INFO | Receive order, device resends, ACK output and proxy load for one device session, on the discard summary's ten-second timer and only for an interval with DATA or tunnel bytes; [fields below](#link-summary-fields) |
+| `transport_link_summary` | INFO | Receive order, device resends, ACK output and proxy load for one device session, on the discard summary's ten-second timer and at release, for an interval with any nonzero count or tunnel bytes; heartbeat sends alone report only in the interval after one with traffic; [fields below](#link-summary-fields) |
 | `tunnel_refused` | WARN | Replacement or terminal local write failure; `rule`, `channel`, `discarded_bytes`; the local error carries the discarded byte count |
 | `dtls_credentials_refused` | WARN | NUL-containing credentials refused with an error; `rule=R024` |
 | `diagnostics_lost` | WARN | Rule and cumulative loss count for startup or stderr rules; stderr failure uses stdout, except for the file commands, which have no stdout fallback |

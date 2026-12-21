@@ -90,6 +90,57 @@ func TestLinkSendRing(t *testing.T) {
 	}
 }
 
+func TestLinkSummaryTrailingInterval(t *testing.T) {
+	var logs bytes.Buffer
+	x := &stack{f: &factory{s: &Session{logger: slog.New(slog.NewJSONHandler(&logs, nil))}}, secureTX: make(chan []byte, 16)}
+	x.initDiscardSummary(0)
+	x.reliable, _ = rdt.New(runtimeRDTConfig())
+	x.reliable.Step(rdt.Event{Kind: rdt.Start}, 0)
+	x.reliable.Step(rdt.Event{Kind: rdt.Receive, Packet: rdt.Packet{Type: rdt.Heartbeat, Version: 5, ID: 9}}, 0)
+	x.reliable.Step(rdt.Event{Kind: rdt.Receive, Packet: rdt.Packet{Type: rdt.HeartbeatACK, Version: 5, ID: 1}}, 0)
+	at := func(d time.Duration) core.Instant { return core.Instant(discardInterval + d) }
+	// The first DATA is ACKed at once; the second, inside 3ms, just before the
+	// tick, waits for the fallback ACK, and its SendComplete lands after the tick.
+	x.reliable.Step(rdt.Event{Kind: rdt.Receive, Packet: rdt.Packet{Type: rdt.Data, Version: 5, ID: 1, Transmissions: 1, Payload: []byte("a")}}, at(-2*time.Millisecond))
+	x.reliable.Step(rdt.Event{Kind: rdt.Receive, Packet: rdt.Packet{Type: rdt.Data, Version: 5, ID: 1, Sequence: rdt.Sequence{Low: 1}, Transmissions: 1, Payload: []byte("b")}}, at(-time.Millisecond))
+	x.discardSummary(at(0))
+	if !strings.Contains(logs.String(), `"data_in_order":2`) {
+		t.Fatalf("traffic interval: %s", &logs)
+	}
+	logs.Reset()
+	for _, a := range x.reliable.Step(rdt.Event{Kind: rdt.Tick}, at(99*time.Millisecond)) {
+		x.now = at(99 * time.Millisecond)
+		x.rdtAction(a)
+	}
+	x.linkSendComplete(at(101 * time.Millisecond))
+	x.discardSummary(at(discardInterval))
+	if line := logs.String(); !strings.Contains(line, `"ack2_sent":1,"sack2_sent":0,"ack2_duplicate":0,"ack_fallback":1`) || !strings.Contains(line, `"ack_delay_max_ms":100`) || !strings.Contains(line, `"send_done_max_ms":2`) {
+		t.Fatalf("trailing ACK interval: %s", line)
+	}
+	logs.Reset()
+	// A completion left over from an emitting interval still reports once.
+	x.linkSend(at(discardInterval + time.Second))
+	x.linkSendComplete(at(discardInterval + time.Second + time.Millisecond))
+	x.discardSummary(at(2 * discardInterval))
+	if line := logs.String(); !strings.Contains(line, `"data_in_order":0`) || !strings.Contains(line, `"send_done_max_ms":1`) {
+		t.Fatalf("trailing completion interval: %s", line)
+	}
+	logs.Reset()
+	// Heartbeat sends alone stay silent afterward.
+	x.linkSend(at(2*discardInterval + time.Second))
+	x.linkSendComplete(at(2*discardInterval + time.Second + time.Millisecond))
+	x.discardSummary(at(3 * discardInterval))
+	if logs.Len() != 0 {
+		t.Fatalf("heartbeat-only interval logged: %s", &logs)
+	}
+	// Release flushes pending counters.
+	x.reliable.Step(rdt.Event{Kind: rdt.Receive, Packet: rdt.Packet{Type: rdt.Data, Version: 5, ID: 1, Sequence: rdt.Sequence{Low: 2}, Transmissions: 1, Payload: []byte("c")}}, at(3*discardInterval+time.Second))
+	x.flushDiscardSummary()
+	if !strings.Contains(logs.String(), `"data_in_order":1`) {
+		t.Fatalf("release flush: %s", &logs)
+	}
+}
+
 func TestLinkBytesStaleLocalData(t *testing.T) {
 	x := &stack{}
 	old := &stream{port: 445, ready: make(chan p2ptunnel.Action, 1)}

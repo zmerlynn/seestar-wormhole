@@ -19,6 +19,7 @@ type linkLoad struct {
 	sendHead, sendLen    int
 	sendDone             rdt.Latency
 	ports                map[uint16]*[2]uint64 // device-to-local, local-to-device bytes
+	trailing             bool                  // the last interval reported traffic
 }
 
 func (x *stack) linkWork() {
@@ -60,7 +61,10 @@ func (x *stack) linkBytes(channel byte, direction, n int) {
 	b[direction] += uint64(n)
 }
 
-// linkSummary logs one interval when it saw DATA or tunnel bytes.
+// linkSummary logs an interval with any nonzero machine counter or tunnel
+// bytes. Heartbeats alone touch only the proxy's load and send completions,
+// so those report only in the interval after one with traffic, which carries
+// the completions and ACKs of DATA that arrived just before its tick.
 func (x *stack) linkSummary() {
 	var r rdt.LinkStats
 	if x.reliable != nil {
@@ -68,7 +72,11 @@ func (x *stack) linkSummary() {
 	}
 	l := x.link
 	x.link.workPeak, x.link.securePeak, x.link.sendDone, x.link.ports = 0, 0, rdt.Latency{}, nil
-	if r.Transmissions[0]+r.Transmissions[1]+r.Transmissions[2] == 0 && len(l.ports) == 0 {
+	counters := r
+	counters.SRTT, counters.RTTVar, counters.RTO, counters.InFlight = 0, 0, 0, 0
+	traffic := counters != rdt.LinkStats{} || len(l.ports) > 0
+	x.link.trailing = traffic
+	if !traffic && !(l.trailing && l.sendDone.Count() > 0) {
 		return
 	}
 	ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
