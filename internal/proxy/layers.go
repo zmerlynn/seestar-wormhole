@@ -217,6 +217,7 @@ type stack struct {
 	ingressDiscards    uint64
 	discardNext        core.Instant
 	discardLast        [132]uint64
+	link               linkLoad
 	f                  *factory
 	id                 uint64
 	ctx                context.Context

@@ -154,6 +154,10 @@ type Machine struct {
 	hasLoss                                    bool
 	end, endSent                               bool
 	actions                                    []Action
+	link                                       LinkStats // interval counters, read by TakeLinkStats
+	highNext                                   Sequence  // successor of the highest DATA seen
+	ackWaitAt                                  core.Instant
+	ackWaiting                                 bool
 }
 
 // New validates explicit finite resource bounds before allocating queues.
@@ -328,10 +332,12 @@ func (m *Machine) send(p Packet) {
 	if !m.sendAvailable() {
 		// ACK/control retransmissions are unreliable and safely coalesce by type.
 		// DATA/FIN remain in tx: pump never calls send without a reserved slot.
+		m.link.Deferred++
 		for i, old := range m.controls {
 			if old.Type == p.Type {
 				if omitsACK(old, p) {
 					m.discards[1]++
+					m.link.LostMerges++
 				}
 				m.controls[i] = p
 				return
@@ -346,6 +352,18 @@ func (m *Machine) send(p Packet) {
 	b, err := p.Encode()
 	if err != nil {
 		panic("invalid internally constructed RDT packet")
+	}
+	switch p.Type {
+	case ACK2, SACK2, DataACK, UrgentACK:
+		if p.Type == ACK2 {
+			m.link.ACK2++
+		} else if p.Type == SACK2 {
+			m.link.SACK2++
+		}
+		if m.ackWaiting {
+			m.link.ACKDelay.Add(m.now.Sub(m.ackWaitAt))
+			m.ackWaiting = false
+		}
 	}
 	m.emit(Action{Kind: Send, Data: b})
 }
@@ -546,6 +564,14 @@ func (m *Machine) data(p Packet) {
 		m.discards[5]++
 		return
 	}
+	switch p.Transmissions {
+	case 1:
+		m.link.Transmissions[0]++
+	case 2:
+		m.link.Transmissions[1]++
+	default:
+		m.link.Transmissions[2]++
+	}
 	i, found := slices.BinarySearchFunc(m.rx, p.Sequence, func(p rxPacket, s Sequence) int {
 		if p.sequence == s {
 			return 0
@@ -555,6 +581,11 @@ func (m *Machine) data(p Packet) {
 		}
 		return 1
 	})
+	if found {
+		m.link.DuplicateHeld++
+	} else if p.Sequence.Less(m.nextRead) {
+		m.link.DuplicateRead++
+	}
 	if found || p.Sequence.Less(m.nextRead) {
 		m.discards[6]++
 	}
@@ -575,6 +606,11 @@ func (m *Machine) data(p Packet) {
 		node := rxPacket{sequence: p.Sequence, data: bytesCopy(p.Payload)}
 		m.rx = slices.Insert(m.rx, i, node)
 		m.rxBytes += len(p.Payload)
+		m.arrival(p)
+	}
+	if !m.ackWaiting {
+		m.ackWaiting = true
+		m.ackWaitAt = m.now
 	}
 	old := m.ackNext
 	if p.Sequence == m.ackNext {
@@ -611,6 +647,9 @@ func (m *Machine) aggregate(p Packet, old Sequence) {
 		m.cumulativeHeader = p
 		m.cumulativeHeader.Payload = nil
 		if p.Sequence.Less(old) || m.now.Sub(m.lastACK) >= 3*time.Millisecond {
+			if p.Sequence.Less(old) {
+				m.link.DuplicateACK2++
+			}
 			m.sendCumulative()
 			// The duplicate path increments pending progress after its immediate
 			// ACK, so the send-loop fallback repeats it (Receiver generation).
@@ -917,9 +956,11 @@ func (m *Machine) timers() {
 	}
 	if m.ackAt != 0 && m.now >= m.ackAt {
 		if m.cumulative {
+			m.link.FallbackACKs++
 			m.sendCumulative()
 		}
 		if m.selective {
+			m.link.FallbackACKs++
 			m.sendSelective()
 		}
 		m.ackAt = 0

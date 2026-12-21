@@ -93,6 +93,7 @@ func (x *stack) drive(e layerEvent, now core.Instant) {
 		return
 	}
 	x.now = now
+	x.linkWork()
 	x.expireOpenAdmissions(now)
 	x.initDiscardSummary(now)
 	if e.i != nil || e.r != nil || e.t != nil {
@@ -167,6 +168,9 @@ func (x *stack) drive(e layerEvent, now core.Instant) {
 				x.rdtAction(a)
 			}
 		case e.t != nil && x.tunnel != nil:
+			if e.t.Kind == p2ptunnel.LocalData {
+				x.linkLocalData(*e.t)
+			}
 			before := x.tunnel.Status()
 			actions := x.tunnel.Step(*e.t, now)
 			states := [...]string{"idle", "logging_in", "active", "stopped"}
@@ -256,6 +260,7 @@ func (x *stack) rdtAction(a rdt.Action) {
 	case rdt.Send:
 		select {
 		case x.secureTX <- a.Data:
+			x.linkSend(x.now)
 		default:
 			x.failAt("dtls", "send_capacity")
 		}
@@ -360,6 +365,7 @@ func (x *stack) applyTunnelAction(a p2ptunnel.Action, terminal *diagnostic.Termi
 	case p2ptunnel.ReadLocal:
 		x.wantRead[a.Channel] = false
 		if c := x.channels[a.Channel]; c != nil {
+			c.linkToken = a.Token
 			select {
 			case c.ready <- a:
 			default:
@@ -367,6 +373,7 @@ func (x *stack) applyTunnelAction(a p2ptunnel.Action, terminal *diagnostic.Termi
 			}
 		}
 	case p2ptunnel.WriteLocal:
+		x.linkBytes(a.Channel, 0, len(a.Data))
 		if c := x.channels[a.Channel]; c != nil {
 			select {
 			case c.rx <- delivery{action: a}:
@@ -493,6 +500,7 @@ func (x *stack) secureWrite() {
 				return
 			}
 			if !x.post(func(now core.Instant) {
+				x.linkSendComplete(now)
 				x.drive(layerEvent{r: &rdt.Event{Kind: rdt.SendComplete}}, now)
 			}) {
 				return

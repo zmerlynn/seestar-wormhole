@@ -738,6 +738,7 @@ In trail entries:
 | `lan_discovery_synthesized`, `lan_http_port` | WARN | Synthesized field names; missing HTTP 80 mapping |
 | `wildcard_bind_warning` | WARN | Exposed non-LAN interfaces/addresses and TCP mappings; advisory snapshot, excluding discovery UDP |
 | `transport_discard_summary` | WARN | Nonzero discard deltas per `rule` (audit row ID) and `count`, every ten seconds on the owner timer; release flushes the final interval |
+| `transport_link_summary` | INFO | Receive order, device resends, ACK output and proxy load for one device session, on the discard summary's ten-second timer and at release, for an interval with any nonzero count or tunnel bytes; heartbeat sends alone report only in the interval after one with traffic; [fields below](#link-summary-fields) |
 | `tunnel_refused` | WARN | Replacement or terminal local write failure; `rule`, `channel`, `discarded_bytes`; the local error carries the discarded byte count |
 | `dtls_credentials_refused` | WARN | NUL-containing credentials refused with an error; `rule=R024` |
 | `diagnostics_lost` | WARN | Rule and cumulative loss count for startup or stderr rules; stderr failure uses stdout, except for the file commands, which have no stdout fallback |
@@ -750,6 +751,19 @@ In trail entries:
 | `phase_transition`, `rendezvous_path` | DEBUG | Layer transitions, with the account email in `account` for `login` and `renewal`; direct/relay and UDP/TCP path |
 | `cloud_catalog_pagination_oddities`, `cloud_receive_oddity`, `cloud_response_rejected` | DEBUG | Bounded cloud parsing/catalog diagnostics |
 | `diagnostic_causes` | DEBUG | Bounded classified error graph correlated by diagnostic, phase, reason |
+
+### Link summary fields
+
+`transport_link_summary` counts are deltas over the interval unless marked as gauges. Durations are in milliseconds; a percentile is the upper bound of a histogram bucket, within 25%, and never above the maximum.
+
+- Arrival: `data_in_order`, `data_gap_open` and `data_gap_fill` classify each stored DATA against the highest sequence seen: the next one, beyond it, or below it. `reorder_1`, `reorder_2_8`, `reorder_9_64` and `reorder_65_up` count first-transmission gap fills by how many packets below the highest they arrived.
+- Device resends: `data_tx_1`, `data_tx_2` and `data_tx_3_up` count received DATA by its transmission count (`3_up` includes a wrapped count). `dup_in_rx` and `dup_below_read` split R093 into packets already held and packets already read.
+- ACKs out: `ack2_sent` and `sack2_sent` count sent ACK2 and SACK2; `ack2_duplicate` counts ACK2 requested at once for a duplicate, and `ack_fallback` ACKs requested by the 100 ms fallback timer.
+- ACK latency: `ack_delay_p50_ms`, `ack_delay_p99_ms` and `ack_delay_max_ms` run, in RDT machine time, from the first DATA awaiting acknowledgement to the machine's Send action for the next ACK, which includes the 3 ms aggregation, the fallback timer and any wait for send capacity. `send_done_p50_ms`, `send_done_p99_ms` and `send_done_max_ms` run, for every RDT send, from its enqueue on the DTLS send queue to its write completion, so time waiting in that queue counts here, not in `ack_delay_*`.
+- Merging: `controls_deferred` counts unreliable controls held for send capacity; `ack_merge_lost` counts the merges among them that lost ACK information, which R088 also counts.
+- Load: `work_queue_peak` and `secure_tx_peak` are the deepest owner work queue (of 128) and DTLS send queue (of 16) seen.
+- Link gauges: `srtt_ms`, `rttvar_ms` and `rto_ms` come from our own sends' RTT samples; `device_in_flight` is the highest sequence seen minus the last contiguous one.
+- Throughput: `port_<port>_rx_bytes` (device to local) and `port_<port>_tx_bytes` (local to device), one pair for each device port that carried bytes, such as `port_445_rx_bytes`.
 
 `cloud_license_missing` means [the cloud allocation omitted `sdkLicenseKey`](https://github.com/zmerlynn/seestar-spec/blob/v1/spec/auth/cloud-auth/http-api.md#allocation-online-link) or
 returned it null or blank. Setup fails in the cloud phase, releases any valid
