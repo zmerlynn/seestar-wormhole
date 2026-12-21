@@ -16,6 +16,10 @@ updates:
     directory: /
     schedule:
       interval: monthly
+  # A module PR that adds or removes a module or changes a license file fails
+  # CI's license check: update NOTICE's module table, run
+  # `go run ./scripts/generate-licenses.go`, and push both to the PR branch
+  # before merging.
   - package-ecosystem: gomod
     directory: /
     schedule:

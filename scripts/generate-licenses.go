@@ -101,7 +101,7 @@ func generate(check bool) error {
 		}
 		hasPackages, ok := modules[path]
 		if !ok {
-			return fmt.Errorf("NOTICE module %s is absent from vendor/modules.txt", path)
+			return fmt.Errorf("NOTICE module %s is absent from vendor/modules.txt; remove its NOTICE row, then run go run ./scripts/generate-licenses.go", path)
 		}
 		if _, duplicate := catalog[path]; duplicate {
 			return fmt.Errorf("duplicate NOTICE module %s", path)
@@ -125,7 +125,7 @@ func generate(check bool) error {
 	}
 	for path := range modules {
 		if _, ok := catalog[path]; !ok {
-			return fmt.Errorf("vendor module %s is missing from NOTICE", path)
+			return fmt.Errorf("vendor module %s is missing from NOTICE; add its NOTICE row, then run go run ./scripts/generate-licenses.go", path)
 		}
 	}
 
