@@ -147,6 +147,7 @@ type Machine struct {
 	selective                                  bool
 	selectiveRange                             Range
 	selectiveHeader                            Packet
+	reported                                   []Range // ranges in the last SACK2, newest first
 	ackAt, lastACK                             core.Instant
 	rto, srtt, rttvar                          time.Duration
 	window, lossWindow                         int
@@ -703,10 +704,78 @@ func (m *Machine) sendSelective() {
 	p.Version = Version
 	p.ID = m.remote
 	p.Sequence = m.lastContiguous
-	p.Payload, _ = (SACK{Count: 1, Entries: []Range{m.selectiveRange}}).Encode()
+	m.reported = m.sackRanges()
+	entries := slices.Clone(m.reported)
+	slices.SortFunc(entries, func(a, b Range) int {
+		if a.Start.Less(b.Start) {
+			return -1
+		}
+		return 1
+	})
+	p.Payload, _ = (SACK{Count: uint32(len(entries)), Entries: entries}).Encode()
 	m.send(p)
 	m.selective = false
 	m.lastACK = m.now
+}
+
+// sackRanges repeats up to three earlier reported ranges beside the current
+// run. The sender force-resends everything below each range start, so a lost or
+// coalesced SACK2 would otherwise resend bytes we already hold. A range starting
+// above lastContiguous is still held: rx keeps every packet past the contiguous
+// point until it is read. Touching ranges merge; the result is newest first and
+// goes on the wire in ascending order. With no earlier range this is the
+// native single range.
+func (m *Machine) sackRanges() []Range {
+	out := make([]Range, 1, 4)
+	out[0] = m.selectiveRange
+	for _, r := range m.reported {
+		if len(out) == 4 {
+			break
+		}
+		if m.lastContiguous.Less(r.Start) {
+			out = mergeRange(out, r)
+		}
+	}
+	return out
+}
+
+// mergeRange adds r to disjoint, non-adjacent ranges, joining every range it
+// touches at the position of the first.
+func mergeRange(rs []Range, r Range) []Range {
+	at := -1
+	kept := rs[:0]
+	for _, x := range rs {
+		if apart(x, r) || apart(r, x) {
+			kept = append(kept, x)
+			continue
+		}
+		r.Start, r.End = minSequence(r.Start, x.Start), maxSequence(r.End, x.End)
+		if at < 0 {
+			at = len(kept)
+			kept = append(kept, x)
+		}
+	}
+	if at < 0 {
+		return append(kept, r)
+	}
+	kept[at] = r
+	return kept
+}
+
+// apart reports a gap between a's end and b's start. Overlap is checked before
+// the successor, which wraps to zero past the last sequence.
+func apart(a, b Range) bool { return a.End.Less(b.Start) && a.End.Next() != b.Start }
+func minSequence(a, b Sequence) Sequence {
+	if b.Less(a) {
+		return b
+	}
+	return a
+}
+func maxSequence(a, b Sequence) Sequence {
+	if a.Less(b) {
+		return b
+	}
+	return a
 }
 
 // acknowledged applies exact/cumulative/inclusive selective semantics. Only

@@ -87,6 +87,7 @@ func TestRIDHistoryBudgetSetupFailure(t *testing.T) {
 	actions <- generate
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	readBufferLogged.Do(func() {}) // Only the exhaustion diagnostic reaches the sink.
 	var completion iotc.Event
 	// Execute only Generate: no DNS, peer connection or packet send. Returning
 	// false joins the ordinary executor's children and clears its crypto worker.

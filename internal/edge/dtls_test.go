@@ -38,7 +38,7 @@ func TestDTLSPacketBounds(t *testing.T) {
 	if err := p.Deliver(0, b); err == nil {
 		t.Fatal("plaintext accepted")
 	}
-	for i := 0; i < 32; i++ {
+	for i := 0; i < DTLSReceivePackets; i++ {
 		if e := p.Deliver(1, b); e != nil {
 			t.Fatal(e)
 		}
@@ -48,7 +48,7 @@ func TestDTLSPacketBounds(t *testing.T) {
 	}
 	b[13] = 99
 	buf := make([]byte, 1388)
-	for i := 0; i < 32; i++ {
+	for i := 0; i < DTLSReceivePackets; i++ {
 		n, _, e := p.ReadFrom(buf)
 		if e != nil || n != 14 || buf[13] != 42 {
 			t.Fatal("packet ownership/boundary", n, e)
@@ -87,6 +87,25 @@ func TestDTLSPacketBounds(t *testing.T) {
 	}
 	if e := p.Deliver(1, b); !errors.Is(e, net.ErrClosed) {
 		t.Fatal(e)
+	}
+}
+
+// A 290-datagram burst with no reads, the 12-12 journal's worst R028 interval
+// (258 drops) on top of the old 32 slots, is about 126 ms at 2,300 datagrams/s.
+func TestDTLSReceiveAbsorbsOwnerStall(t *testing.T) {
+	b := []byte{23, 0xfe, 0xfd, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 42}
+	for _, tc := range []struct{ depth, drops int }{{32, 258}, {DTLSReceivePackets, 0}} {
+		p := packetPath(t, 1388)
+		p.allowApplication()
+		p.rx = make(chan []byte, tc.depth)
+		for range 290 {
+			if e := p.Deliver(1, b); e != nil && !errors.Is(e, ErrDTLSQueueFull) {
+				t.Fatal(e)
+			}
+		}
+		if got := p.Discards()[1]; got != uint64(tc.drops) {
+			t.Fatalf("depth %d: R028=%d, want %d", tc.depth, got, tc.drops)
+		}
 	}
 }
 func TestDTLSControlBudget(t *testing.T) {

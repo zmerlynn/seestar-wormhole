@@ -636,8 +636,8 @@ receive packets, with 1 MiB/8 MiB byte caps. The receive envelope holds the [nat
 6500-packet window](https://github.com/zmerlynn/seestar-spec/blob/v1/spec/transport/rdt/reliability.md#window-and-pacing) and append allowance; the next missing contiguous packet reserves a slot and
 1280 bytes, even behind a short readable prefix. Saturation is unacknowledged loss, never a capacity abort. Duplicate
 read demands are coalesced before entering the fixed composition inbox. The secure output queue has 16 packet
-slots, charged until the IOTC socket write completes; DTLS ingress/egress queues
-each have 32 slots and its handshake
+slots, charged until the IOTC socket write completes; the DTLS ingress queue has
+512 slots (694 KiB, about 220 ms of a bulk download) and egress 32, and its handshake
 admission cap remains 256 KiB of control-record bytes and 512 admitted
 control-bearing datagrams over the packet adapter's lifetime. A datagram with
 multiple control records increments the count once; application-only datagrams
@@ -647,8 +647,11 @@ per admitted channel. At 128 clients this sums to 154 MiB beneath the 160 MiB
 policy ceiling; the count ceiling is 40960. These conservative
 reservations bound application buffers; the tunnel reserves 12,288 live objects
 for up to 8192 receive chunks plus TX, control and edge work, and factory
-admission requires that enlarged byte/object envelope. kernel socket buffers and Pion/library
-object overhead are additional bounded edge costs, not a claim of exact RSS.
+admission requires that enlarged byte/object envelope. Kernel socket buffers and Pion/library
+object overhead are additional bounded edge costs, not a claim of exact RSS. The
+IOTC UDP socket requests a 4 MiB receive buffer; the kernel may grant less
+(Linux caps it at `net.core.rmem_max`), and the first attempt logs the
+`iotc_read_buffer` size actually granted.
 
 `proxy.Serve` owns supplied listeners and caps clients at 128. Each has two copy
 workers and two 32 KiB copy buffers, independent of siblings. Cancellation closes
