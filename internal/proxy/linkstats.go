@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/zmerlynn/seestar-wormhole/internal/core"
+	"github.com/zmerlynn/seestar-wormhole/internal/p2ptunnel"
 	"github.com/zmerlynn/seestar-wormhole/internal/rdt"
 )
 
@@ -93,4 +94,16 @@ func (x *stack) linkSummary() {
 		fields = append(fields, fmt.Sprintf("port_%d_rx_bytes", port), b[0], fmt.Sprintf("port_%d_tx_bytes", port), b[1])
 	}
 	x.f.s.logger.Info("transport_link_summary", fields...)
+}
+
+// linkLocalData counts a local read only when it answers the channel's current
+// ReadLocal token, the token the tunnel accepts; a stale stream's read on a
+// reused channel is refused there and not counted here.
+func (x *stack) linkLocalData(e p2ptunnel.Event) {
+	c := x.channels[e.Channel]
+	if c == nil || e.Token == 0 || e.Token != c.linkToken {
+		return
+	}
+	c.linkToken = 0
+	x.linkBytes(e.Channel, 1, len(e.Data))
 }

@@ -37,6 +37,7 @@ type stream struct {
 	rd, wd             *deadline.Deadline
 	request            func(core.Instant)                  // owner-only demand for a read reservation
 	step               func(p2ptunnel.Event, core.Instant) // accessed only by the session owner
+	linkToken          uint64                              // owner-only: outstanding ReadLocal token, for link bytes
 }
 
 func newStream(s *Session, id uint64, port uint16) *stream {

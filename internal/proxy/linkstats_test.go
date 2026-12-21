@@ -89,3 +89,19 @@ func TestLinkSendRing(t *testing.T) {
 		t.Fatalf("ring len=%d samples=%d max=%v", x.link.sendLen, x.link.sendDone.Count(), x.link.sendDone.Max())
 	}
 }
+
+func TestLinkBytesStaleLocalData(t *testing.T) {
+	x := &stack{}
+	old := &stream{port: 445, ready: make(chan p2ptunnel.Action, 1)}
+	x.channels[3] = old
+	x.applyTunnelAction(p2ptunnel.Action{Kind: p2ptunnel.ReadLocal, Channel: 3, Generation: 1, Token: 5}, nil)
+	// The channel is reused before the old stream's read arrives.
+	x.channels[3] = &stream{port: 80, ready: make(chan p2ptunnel.Action, 1)}
+	x.applyTunnelAction(p2ptunnel.Action{Kind: p2ptunnel.ReadLocal, Channel: 3, Generation: 2, Token: 6}, nil)
+	x.linkLocalData(p2ptunnel.Event{Kind: p2ptunnel.LocalData, Channel: 3, Generation: 1, Token: 5, Data: make([]byte, 100)})
+	x.linkLocalData(p2ptunnel.Event{Kind: p2ptunnel.LocalData, Channel: 3, Generation: 2, Token: 6, Data: make([]byte, 7)})
+	x.linkLocalData(p2ptunnel.Event{Kind: p2ptunnel.LocalData, Channel: 3, Generation: 2, Token: 6, Data: make([]byte, 9)}) // repeat token
+	if b := x.link.ports[80]; b == nil || b[1] != 7 || x.link.ports[445] != nil {
+		t.Fatalf("ports %v", x.link.ports)
+	}
+}

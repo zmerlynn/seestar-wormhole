@@ -169,7 +169,7 @@ func (x *stack) drive(e layerEvent, now core.Instant) {
 			}
 		case e.t != nil && x.tunnel != nil:
 			if e.t.Kind == p2ptunnel.LocalData {
-				x.linkBytes(e.t.Channel, 1, len(e.t.Data))
+				x.linkLocalData(*e.t)
 			}
 			before := x.tunnel.Status()
 			actions := x.tunnel.Step(*e.t, now)
@@ -365,6 +365,7 @@ func (x *stack) applyTunnelAction(a p2ptunnel.Action, terminal *diagnostic.Termi
 	case p2ptunnel.ReadLocal:
 		x.wantRead[a.Channel] = false
 		if c := x.channels[a.Channel]; c != nil {
+			c.linkToken = a.Token
 			select {
 			case c.ready <- a:
 			default:
