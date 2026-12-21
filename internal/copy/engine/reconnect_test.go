@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -518,8 +519,38 @@ func (s firstSession) Open(ctx context.Context, p string) (remote.File, error) {
 	return s.Session.Open(ctx, p)
 }
 
+// slowHashContext sleeps for delay each time an adoption's hash checks it
+// between writes, as a slow local disk would slow the hash.
+type slowHashContext struct {
+	context.Context
+	delay time.Duration
+}
+
+func (c slowHashContext) Err() error {
+	if hashingAdoption() {
+		time.Sleep(c.delay)
+	}
+	return c.Context.Err()
+}
+
+// hashingAdoption reports whether its caller is the copier hashing a local
+// file to adopt it.
+func hashingAdoption() bool {
+	pc := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pc[:runtime.Callers(2, pc)])
+	var adopt, hash bool
+	for {
+		f, more := frames.Next()
+		adopt = adopt || strings.HasSuffix(f.Function, "copier.(*Copier).adopt")
+		hash = hash || strings.HasSuffix(f.Function, "copier.(*limitWriter).Write")
+		if !more {
+			return adopt && hash
+		}
+	}
+}
+
 // transfer runs from the first download's start to the last one's end:
-// an adoption after it is not counted.
+// an adoption after it, however slow its hash, is not counted.
 func TestTransferIsDownloadsOnly(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		mtime := time.Now().Add(-time.Hour)
@@ -544,16 +575,11 @@ func TestTransferIsDownloadsOnly(t *testing.T) {
 		if err := os.Chtimes(had, mtime, mtime); err != nil {
 			t.Fatal(err)
 		}
-		// The adoption's result takes 5 s to report, inside the copier's
-		// run as a slow hash would be.
-		o.Hooks.Done = func(r copier.Result) {
-			if r.Decision.Kind == plan.Adopt {
-				time.Sleep(5 * time.Second)
-			}
-		}
 		var sum Summary
 		o.Hooks.PassDone = func(s Summary) { sum = s }
-		if err := RunSync(t.Context(), o, discard); err != nil {
+		// The adoption's hash takes 5 s.
+		ctx := slowHashContext{Context: t.Context(), delay: 5 * time.Second}
+		if err := RunSync(ctx, o, discard); err != nil {
 			t.Fatalf("RunSync: %v", err)
 		}
 		if sum.Copied != 1 || sum.Adopted != 1 || sum.Transfer != time.Second {
