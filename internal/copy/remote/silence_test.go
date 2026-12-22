@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -395,6 +397,62 @@ func TestStopDuringSilence(t *testing.T) {
 		}
 		_ = s.Close()
 	})
+}
+
+// stuckConn is a connection whose Write returns only once release is
+// closed, some time after Close, with the error of a closed connection.
+type stuckConn struct {
+	net.Conn
+	release chan struct{}
+	closes  atomic.Int32
+}
+
+func (c *stuckConn) Write([]byte) (int, error) { <-c.release; return 0, net.ErrClosed }
+func (c *stuckConn) Close() error              { c.closes.Add(1); return nil }
+
+// Whichever comes first, a close or the silence, is what a blocked send
+// reports, however late it returns. After a close nothing starts the timer
+// again.
+func TestFirstCauseStands(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		close time.Duration
+		want  error
+	}{
+		{"close, then silence", silenceLimit - time.Second, net.ErrClosed},
+		{"silence, then close", silenceLimit + time.Second, errSilent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				quiet := &silence{log: slog.New(slog.DiscardHandler)}
+				conn := &stuckConn{release: make(chan struct{})}
+				sc := &sessionConn{Conn: conn, silence: quiet}
+				quiet.start()
+				quiet.opened(sc)
+				sent := make(chan error, 1)
+				go func() { _, err := sc.Write([]byte("request")); sent <- err }()
+				time.Sleep(tc.close)
+				_ = sc.Close()
+				// Calls still come and go, and a last byte arrives.
+				quiet.start()
+				quiet.arrived()
+				quiet.stop()
+				quiet.stop()
+				quiet.start()
+				time.Sleep(2 * silenceLimit)
+				close(conn.release)
+				if err := <-sent; err != tc.want {
+					t.Errorf("the send returned %v, want %v", err, tc.want)
+				}
+				if n := conn.closes.Load(); n != 1 {
+					t.Errorf("connection closed %d times, want 1", n)
+				}
+				if quiet.timer.Stop() {
+					t.Error("the timer was running after the close")
+				}
+			})
+		})
+	}
 }
 
 // SilentServer is a scripted server for the tests of package remote_test. It

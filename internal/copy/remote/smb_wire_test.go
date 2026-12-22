@@ -98,9 +98,12 @@ type peer struct {
 	send func(conn net.Conn, frame []byte) error
 }
 
+// startPeer serves p over a pipe, or over p.conn if the test set it.
 func startPeer(t *testing.T, p *peer) *peer {
 	p.t = t
-	p.client, p.conn = net.Pipe()
+	if p.conn == nil {
+		p.client, p.conn = net.Pipe()
+	}
 	p.held = make(chan struct{})
 	p.done = make(chan struct{})
 	go p.serve()

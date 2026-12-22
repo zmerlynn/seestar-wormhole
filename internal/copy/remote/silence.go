@@ -16,7 +16,8 @@ const silenceLimit = 30 * time.Second
 
 // errSilent is why a session was lost to silence. It is a [net.Error], so
 // it is classed as a timeout. go-smb2 wraps it in the error of each
-// pending call, for which [Lost] is true.
+// pending call, for which [Lost] is true. If a send over TCP was blocked,
+// the calls get that send's error instead; see tcpSessionConn.
 var errSilent net.Error = silentError{}
 
 type silentError struct{}
@@ -36,8 +37,9 @@ type silence struct {
 	log *slog.Logger
 
 	mu sync.Mutex
-	// conn is the session's connection, nil until it is open. Opening it
-	// has its own limits, so the time that takes does not count.
+	// conn is the session's connection, nil until it is open and again from
+	// when it is closed. Opening it has its own limits, so the time that takes
+	// does not count.
 	conn net.Conn
 	// waiting counts the calls waiting on the telescope.
 	waiting int
@@ -45,7 +47,7 @@ type silence struct {
 	// began to wait with no other waiting, whichever is latest.
 	last  time.Time
 	timer *time.Timer // calls expire; nil until first needed
-	lost  bool
+	lost  bool        // silence closed the connection
 }
 
 // start counts a call as waiting on the telescope, until stop.
@@ -83,6 +85,21 @@ func (s *silence) opened(conn net.Conn) {
 	s.restart()
 }
 
+// closing stops watching conn, which is about to be closed. If that is not
+// for silence, silence is no longer what ended the connection, however long
+// a call takes to return.
+func (s *silence) closing(conn net.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn != conn {
+		return
+	}
+	s.conn = nil
+	if s.timer != nil {
+		s.timer.Stop()
+	}
+}
+
 // restart measures the silence from now. The caller holds s.mu.
 func (s *silence) restart() {
 	s.last = time.Now()
@@ -108,7 +125,7 @@ func (s *silence) arrived() {
 func (s *silence) expire() {
 	defer guard.Recover(s.log, "closing a silent device connection")
 	s.mu.Lock()
-	if s.waiting == 0 || s.lost {
+	if s.waiting == 0 || s.conn == nil || s.lost {
 		s.mu.Unlock()
 		return
 	}
@@ -163,9 +180,27 @@ func (c *sessionConn) Write(p []byte) (int, error) {
 func (c *sessionConn) SetReadDeadline(time.Time) error { return nil }
 
 func (c *sessionConn) Close() error {
-	c.once.Do(func() { c.err = c.Conn.Close() })
+	c.once.Do(func() {
+		c.silence.closing(c)
+		c.err = c.Conn.Close()
+	})
 	return c.err
 }
+
+// tcpSessionConn is a sessionConn over TCP. Embedding the [net.TCPConn]
+// promotes the unexported method [net.Buffers] needs to send a request's
+// length prefix and body in one write. Such a write bypasses Write, so one
+// that silence ends fails with [net.ErrClosed] in place of errSilent; Lost
+// is true for both. go-smb2 reads and closes only through session.
+type tcpSessionConn struct {
+	*net.TCPConn
+	session *sessionConn
+}
+
+func (c tcpSessionConn) Read(p []byte) (int, error)        { return c.session.Read(p) }
+func (c tcpSessionConn) Write(p []byte) (int, error)       { return c.session.Write(p) }
+func (c tcpSessionConn) SetReadDeadline(t time.Time) error { return c.session.SetReadDeadline(t) }
+func (c tcpSessionConn) Close() error                      { return c.session.Close() }
 
 // pausingWriter is w for a call that reads from the telescope into it: a
 // slow w is not the telescope's silence.
