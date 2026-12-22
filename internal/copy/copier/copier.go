@@ -201,7 +201,7 @@ type Result struct {
 // maxLosses is how many lost sessions in a row, with no file downloaded
 // in between, end a [Copier.Run]. A slow link loses a session now and
 // then, and a new one carries on; three in a row, each after up to
-// go-smb2's 30-second wait for a packet, mean the device is not delivering
+// 30 seconds in which nothing arrived, mean the device is not delivering
 // at all, and the next pass will try again.
 const maxLosses = 3
 

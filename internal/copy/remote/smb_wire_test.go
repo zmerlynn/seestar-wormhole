@@ -25,7 +25,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/hirochachacha/go-smb2/v2"
 	"github.com/hirochachacha/go-smb2/v2/auth"
 	"github.com/hirochachacha/go-smb2/v2/x/protocol"
 	"github.com/hirochachacha/go-smb2/v2/x/wire"
@@ -40,7 +39,7 @@ const (
 	statusNotSupported       = 0xC00000BB
 )
 
-// wireEndpoint is what the tests dial; the pipe dialer ignores it.
+// wireEndpoint is what the tests dial; the pipe ignores it.
 const wireEndpoint = "fixture.invalid:14450"
 
 // testCredentials is an authentication that is complete at once, so the
@@ -60,10 +59,9 @@ func (testCredentials) VerifyMIC([]byte, []byte) error          { return nil }
 func (testCredentials) Complete() bool                          { return true }
 func (testCredentials) SessionKey() []byte                      { return nil }
 
-type pipeDialer struct{ conn net.Conn }
-
-func (d pipeDialer) Dial(context.Context, string) (smb2.Transport, error) {
-	return smb2.NewTransport(d.conn), nil
+// pipe is a Conn that supplies conn.
+func pipe(conn net.Conn) Conn {
+	return func(context.Context) (net.Conn, error) { return conn, nil }
 }
 
 // peer is a scripted SMB2 server for one connection. It serves one file,
@@ -74,6 +72,7 @@ type peer struct {
 	conn   net.Conn
 	file   string // SMB spelling, with backslashes
 	data   []byte
+	dir    bool // file is a folder, whose attributes QUERY_INFO gives
 	deny   string
 	// notDir is a name CREATE refuses as not a directory.
 	notDir string
@@ -95,6 +94,8 @@ type peer struct {
 
 	mu       sync.Mutex
 	requests []wire.PacketCodec
+	// send, if set, writes a reply's frame in place of a plain write.
+	send func(conn net.Conn, frame []byte) error
 }
 
 func startPeer(t *testing.T, p *peer) *peer {
@@ -117,8 +118,7 @@ func (p *peer) stop() {
 func (p *peer) dial(ctx context.Context) (*SMB, error) {
 	d := newDialer()
 	d.Credentials = testCredentials{}
-	d.TransportDialer = pipeDialer{p.client}
-	return dial(ctx, wireEndpoint, d, p.log)
+	return dial(ctx, wireEndpoint, pipe(p.client), d, p.log)
 }
 
 // mustDial dials and fails the test if Dial fails, or if it has not
@@ -260,6 +260,12 @@ func (p *peer) handle(req wire.PacketCodec, prior uint32) (uint32, bool) {
 	frame := make([]byte, 4+res.Size())
 	binary.BigEndian.PutUint32(frame, uint32(res.Size()))
 	res.Encode(frame[4:])
+	p.mu.Lock()
+	send := p.send
+	p.mu.Unlock()
+	if send != nil {
+		return status, send(p.conn, frame) == nil
+	}
 	_, err := p.conn.Write(frame)
 	return status, err == nil
 }
@@ -301,7 +307,11 @@ func (p *peer) respond(req wire.PacketCodec) (wire.Packet, uint32) {
 		}
 		switch c.Name() {
 		case p.file:
-			return &wire.CreateResponse{EndofFile: int64(len(p.data)), FileAttributes: wire.FILE_ATTRIBUTE_NORMAL,
+			attributes := uint32(wire.FILE_ATTRIBUTE_NORMAL)
+			if p.dir {
+				attributes = wire.FILE_ATTRIBUTE_DIRECTORY
+			}
+			return &wire.CreateResponse{EndofFile: int64(len(p.data)), FileAttributes: attributes,
 				FileId: wire.FileId{Persistent: [8]byte{1}, Volatile: [8]byte{2}}}, 0
 		case p.deny:
 			return nil, statusAccessDenied
@@ -322,6 +332,10 @@ func (p *peer) respond(req wire.PacketCodec) (wire.Packet, uint32) {
 		}
 		end := min(off+uint64(r.Length()), uint64(len(p.data)))
 		return &wire.ReadResponse{Data: p.data[off:end]}, 0
+	case wire.SMB2_QUERY_INFO:
+		if p.dir {
+			return &wire.QueryInfoResponse{Output: folderTag{}}, 0
+		}
 	case wire.SMB2_CLOSE:
 		return &wire.CloseResponse{}, 0
 	case wire.SMB2_TREE_DISCONNECT:
@@ -333,6 +347,14 @@ func (p *peer) respond(req wire.PacketCodec) (wire.Packet, uint32) {
 	}
 	// Anything else is reported by the test from the request log.
 	return nil, statusNotSupported
+}
+
+// folderTag is a folder's FILE_ATTRIBUTE_TAG_INFORMATION ([MS-FSCC] 2.4.6).
+type folderTag struct{}
+
+func (folderTag) Size() int { return 8 }
+func (folderTag) Encode(b []byte) {
+	binary.LittleEndian.PutUint32(b, wire.FILE_ATTRIBUTE_DIRECTORY)
 }
 
 // await returns what done delivers, failing the test if that takes longer
@@ -357,7 +379,7 @@ func TestDialerConfig(t *testing.T) {
 		t.Error("the AAPL extension is enabled")
 	}
 	if d.TransportDialer != nil {
-		t.Errorf("TransportDialer = %#v, want go-smb2's TCP default", d.TransportDialer)
+		t.Errorf("TransportDialer = %#v, want none before signIn sets it", d.TransportDialer)
 	}
 }
 
@@ -502,8 +524,7 @@ func TestReachStopsAtTheSession(t *testing.T) {
 		defer p.stop()
 		d := newDialer()
 		d.Credentials = testCredentials{}
-		d.TransportDialer = pipeDialer{p.client}
-		if err := reach(t.Context(), wireEndpoint, d); err != nil {
+		if err := reach(t.Context(), wireEndpoint, pipe(p.client), d); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -539,8 +560,7 @@ func TestReachRefused(t *testing.T) {
 		defer p.stop()
 		d := newDialer()
 		d.Credentials = testCredentials{}
-		d.TransportDialer = pipeDialer{p.client}
-		err := reach(t.Context(), wireEndpoint, d)
+		err := reach(t.Context(), wireEndpoint, pipe(p.client), d)
 		var res *protocol.ResponseError
 		if !errors.As(err, &res) || res.Code != logonFailure || !strings.Contains(err.Error(), wireEndpoint) {
 			t.Fatalf("reach = %v, want STATUS_LOGON_FAILURE from %s", err, wireEndpoint)
@@ -569,11 +589,10 @@ func TestReachCanceled(t *testing.T) {
 				defer p.stop()
 				d := newDialer()
 				d.Credentials = testCredentials{}
-				d.TransportDialer = pipeDialer{p.client}
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				done := make(chan error, 1)
-				go func() { done <- reach(ctx, wireEndpoint, d) }()
+				go func() { done <- reach(ctx, wireEndpoint, pipe(p.client), d) }()
 				p.awaitHeld(t)
 				cancel()
 				select {

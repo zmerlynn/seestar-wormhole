@@ -86,10 +86,12 @@ type Entry struct {
 // Session is an open, read-only view of the share. Its methods may be called
 // concurrently.
 //
-// A call whose ctx is canceled may not return until the session ends: the SMB
+// A call whose ctx is canceled may not return at once: the SMB
 // implementation waits for a request already sent, so a server that stops
 // answering holds the call until the session's own context (the one given to
-// Dial) is canceled or Close is called. Close always ends every pending call.
+// Dial) is canceled, Close is called, or nothing at all has arrived for 30
+// seconds, which ends the session ([Lost]). Close always ends every pending
+// call.
 type Session interface {
 	// Walk lists the whole share recursively, without the root itself.
 	// Each directory is followed by its contents, and the entries of one

@@ -77,6 +77,8 @@ func (r *SMBRemover) RemoveFile(ctx context.Context, e Entry) error {
 	if !ValidPath(e.Path) {
 		return &fs.PathError{Op: "remove", Path: e.Path, Err: fs.ErrInvalid}
 	}
+	r.silence.start()
+	defer r.silence.stop()
 	fi, err := r.share.Lstat(ctx, e.Path)
 	if err != nil {
 		return fmt.Errorf("stat %q on %s: %w", e.Path, r.endpoint, err)
@@ -98,6 +100,8 @@ func (r *SMBRemover) RemoveDir(ctx context.Context, p string) error {
 	if !ValidPath(p) {
 		return &fs.PathError{Op: "remove", Path: p, Err: fs.ErrInvalid}
 	}
+	r.silence.start()
+	defer r.silence.stop()
 	fi, err := r.share.Lstat(ctx, p)
 	if err != nil {
 		return fmt.Errorf("stat %q on %s: %w", p, r.endpoint, err)
