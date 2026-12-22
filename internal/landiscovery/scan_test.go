@@ -644,7 +644,7 @@ func TestFollow(t *testing.T) {
 		s, _ := network(100*time.Millisecond, reply{"SERIAL-A", "192.0.2.20"})
 		dial, tried := dialer("192.0.2.20:445", "192.0.2.20:4445")
 		_, _, _, err := Follow(t.Context(), s, "192.0.2.20:1445", "SERIAL-A", dial, keep)
-		if err != refused || !slices.Equal(tried(), []string{"192.0.2.20:1445"}) {
+		if !errors.Is(err, refused) || !slices.Equal(tried(), []string{"192.0.2.20:1445"}) {
 			t.Fatalf("%v tried %v", err, tried())
 		}
 	})

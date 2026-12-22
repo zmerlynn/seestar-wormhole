@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"slices"
 	"sync"
 
 	"github.com/hirochachacha/go-smb2/v2"
@@ -62,7 +63,17 @@ func Lost(err error) bool {
 // and refused the sign-in or access to the share, which dialing again
 // won't change. Any other failure, a share not found included, may pass:
 // a telescope still starting has no share yet.
+//
+// An error with an Answers method, from a connect that tried several
+// addresses or ports, is judged by those errors alone: any one of them
+// may be the refusal, whichever the error itself reports.
 func Refused(err error) bool {
+	if e, ok := errors.AsType[interface {
+		error
+		Answers() []error
+	}](err); ok {
+		return slices.ContainsFunc(e.Answers(), Refused)
+	}
 	rerr, ok := errors.AsType[*protocol.ResponseError](err)
 	if !ok {
 		return false

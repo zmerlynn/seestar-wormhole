@@ -439,12 +439,18 @@ func (c *controller) dialPass(ctx context.Context, endpoint string) (remote.Sess
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	failed := err
 	if ctx.Err() != nil {
-		return sess, err
+		// A redial cut off for taking too long failed like any other;
+		// otherwise the pass was stopped.
+		failed = context.Cause(ctx)
+		if !again || !errors.Is(failed, context.DeadlineExceeded) {
+			return sess, err
+		}
 	}
 	switch {
-	case err != nil:
-		st.unreachable, st.reachErr = true, err
+	case failed != nil:
+		st.unreachable, st.reachErr = true, failed
 		if again {
 			c.pass = false
 		} else {

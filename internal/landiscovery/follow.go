@@ -65,6 +65,23 @@ func unconnected(err error) bool {
 	return ok && op.Op == "dial"
 }
 
+// followError is a [Follow] that failed after dialing where the serial
+// answered. It reads and classifies as the error it wraps, and answers is
+// the failure of each of those dials that tells what the telescope said.
+type followError struct {
+	error
+	answers []error
+}
+
+func (e *followError) Unwrap() error { return e.error }
+
+// Answers is what the telescope itself may have answered to each dial, for
+// a caller that asks whether it refused the connect: the error Follow
+// returns can be another port's or address's. It leaves out addresses
+// another telescope answered from, and SMBPort for a telescope saved on
+// ProxySMBPort, where a refusal is the proxy's computer's own.
+func (e *followError) Answers() []error { return e.answers }
+
 // ErrOtherTelescope is a connect to a telescope saved with its serial
 // where every address it could use advertised another serial in the scan,
 // so none was used: the saved address, when the serial wasn't seen
@@ -155,8 +172,9 @@ type Resolved struct {
 // returns the last dial's error, or ErrOtherTelescope when no address it
 // answered from could be used. Its ErrOtherTelescope is an
 // [OtherTelescopeError]. A nil error always comes with a connection
-// from dial. Without a serial or a scanner it dials endpoint alone, without
-// scanning.
+// from dial. A failure after a dial at an address serial answered from has
+// an Answers method (see [followError.Answers]). Without a serial or a
+// scanner it dials endpoint alone, without scanning.
 //
 // A connect that scans, from the scan's start to the last dial's end, is
 // bounded by ConnectTimeout, and fails with an error that unwraps to
@@ -188,6 +206,9 @@ func Follow[T any](ctx context.Context, s *Scanner, endpoint, serial string, dia
 	if ctx.Err() != nil {
 		return zero, r, cancel, ctx.Err()
 	}
+	if e, ok := errors.AsType[*followError](err); ok {
+		return zero, r, cancel, &followError{errNoAnswer{}, e.answers}
+	}
 	return zero, r, cancel, errNoAnswer{}
 }
 
@@ -205,7 +226,7 @@ func (errNoAnswer) Error() string {
 func (errNoAnswer) Unwrap() error { return context.DeadlineExceeded }
 
 // follow is Follow's connect that scans, within ctx.
-func follow[T any](ctx context.Context, s *Scanner, endpoint, serial string, dial func(context.Context, string) (T, error), release func(T)) (T, Resolved, error) {
+func follow[T any](ctx context.Context, s *Scanner, endpoint, serial string, dial func(context.Context, string) (T, error), release func(T)) (_ T, _ Resolved, err error) {
 	var zero T
 	host, port, _ := net.SplitHostPort(endpoint)
 	saved, _ := netip.ParseAddr(host) // invalid for a name
@@ -237,6 +258,26 @@ func follow[T any](ctx context.Context, s *Scanner, endpoint, serial string, dia
 			}
 		}
 	}
+	// failed is each failed dial. The scan has ended by every return, so
+	// its last replies count.
+	type failure struct {
+		address netip.Addr
+		port    string
+		err     error
+	}
+	var failed []failure
+	defer func() {
+		if err == nil || len(failed) == 0 {
+			return
+		}
+		e := &followError{error: err}
+		for _, f := range failed {
+			if !w.disqualified(f.address) && (f.port == port || f.port == ProxySMBPort) {
+				e.answers = append(e.answers, f.err)
+			}
+		}
+		err = e
+	}()
 	// dialAt dials address on each of endpoint's ports in turn (see
 	// [smbPorts]), and returns the port that connected. When both fail,
 	// the failure is a [PortsError]. An address another serial answered
@@ -245,6 +286,9 @@ func follow[T any](ctx context.Context, s *Scanner, endpoint, serial string, dia
 	dialAt := func(address netip.Addr) (T, string, error) {
 		first := net.JoinHostPort(address.String(), ports[0])
 		v, err := dial(ctx, first)
+		if err != nil {
+			failed = append(failed, failure{address, ports[0], err})
+		}
 		if err == nil || len(ports) == 1 || ctx.Err() != nil || w.disqualified(address) {
 			return v, ports[0], err
 		}
@@ -253,6 +297,7 @@ func follow[T any](ctx context.Context, s *Scanner, endpoint, serial string, dia
 		if otherErr == nil {
 			return v, ports[1], nil
 		}
+		failed = append(failed, failure{address, ports[1], otherErr})
 		return zero, ports[0], &PortsError{[2]string{first, second}, [2]error{err, otherErr}}
 	}
 	var last error

@@ -395,8 +395,9 @@ const redialLimit = 3 * time.Minute
 // reconnect dials the session that replaces a lost one, for up to
 // redialLimit. The session lives as long as ctx, as the first one does.
 func (s *syncer) reconnect(ctx context.Context) (remote.Session, error) {
-	dctx, cancel := context.WithCancel(context.WithValue(ctx, reconnectKey{}, true))
-	timer := time.AfterFunc(redialLimit, cancel)
+	dctx, end := context.WithCancelCause(context.WithValue(ctx, reconnectKey{}, true))
+	cancel := func() { end(nil) }
+	timer := time.AfterFunc(redialLimit, func() { end(context.DeadlineExceeded) })
 	sess, err := s.opts.Dial(dctx, s.opts.Endpoint)
 	inTime := timer.Stop()
 	if err == nil && inTime {
@@ -422,7 +423,8 @@ type reconnectKey struct{}
 // Reconnecting reports whether ctx is that of a [SyncOptions.Dial] call
 // that replaces a session lost while a pass downloaded, rather than one
 // that starts a pass. The pass's listing is done then, and its downloads
-// go on over the new session.
+// go on over the new session. When the dial is cut off because it took too
+// long, ctx's cause is [context.DeadlineExceeded], and the pass goes on.
 func Reconnecting(ctx context.Context) bool {
 	v, _ := ctx.Value(reconnectKey{}).(bool)
 	return v
