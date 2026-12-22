@@ -81,8 +81,9 @@ type Summary struct {
 	Failed []Failure
 	// Unfinished counts the files the pass was to copy, replace or adopt
 	// that it neither finished nor failed: those a stop, or an Err while
-	// it downloaded, cut off or left not started. A stopped pass's line
-	// logs it.
+	// it downloaded, cut off or left not started. The line of a
+	// stopped or failed pass logs it. It is 0 if the pass ended before its
+	// listing was done.
 	Unfinished int
 	// Err is why the pass ended early: before copying anything, the
 	// session or the listing failed, or, at a pass after the first, the
@@ -398,7 +399,7 @@ func (s *syncer) logPass(ctx context.Context, sum Summary) {
 	stopped := ctx.Err() != nil
 	args := []any{"copied", sum.Copied, "replaced", sum.Replaced, "adopted", sum.Adopted, "waiting", sum.Waiting,
 		"failed", len(sum.Failed)}
-	if stopped {
+	if stopped || sum.Err != nil {
 		args = append(args, "unfinished", sum.Unfinished)
 	}
 	args = append(args, "skipped", sum.Skipped, "unmatched", sum.Unmatched, "bytes", sum.Bytes,
