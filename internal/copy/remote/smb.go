@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
-	"slices"
 	"sync"
 
 	"github.com/hirochachacha/go-smb2/v2"
@@ -24,20 +23,6 @@ const (
 	statusNetworkNameDeleted    = 0xC00000C9
 	statusUserSessionDeleted    = 0xC0000203
 	statusNetworkSessionExpired = 0xC000035C
-
-	statusAccessDenied        = 0xC0000022
-	statusNoSuchUser          = 0xC0000064
-	statusWrongPassword       = 0xC000006A
-	statusLogonFailure        = 0xC000006D
-	statusAccountRestriction  = 0xC000006E
-	statusInvalidLogonHours   = 0xC000006F
-	statusInvalidWorkstation  = 0xC0000070
-	statusPasswordExpired     = 0xC0000071
-	statusAccountDisabled     = 0xC0000072
-	statusLogonTypeNotGranted = 0xC000015B
-	statusAccountExpired      = 0xC0000193
-	statusPasswordMustChange  = 0xC0000224
-	statusAccountLockedOut    = 0xC0000234
 )
 
 // Lost reports whether err, from a call on an [SMB] session, says that the
@@ -55,34 +40,6 @@ func Lost(err error) bool {
 		case statusNetworkNameDeleted, statusUserSessionDeleted, statusNetworkSessionExpired:
 			return true
 		}
-	}
-	return false
-}
-
-// Refused reports whether err, from [Dial], says that the server answered
-// and refused the sign-in or access to the share, which dialing again
-// won't change. Any other failure, a share not found included, may pass:
-// a telescope still starting has no share yet.
-//
-// An error with an Answers method, from a connect that tried several
-// addresses or ports, is judged by those errors alone: any one of them
-// may be the refusal, whichever the error itself reports.
-func Refused(err error) bool {
-	if e, ok := errors.AsType[interface {
-		error
-		Answers() []error
-	}](err); ok {
-		return slices.ContainsFunc(e.Answers(), Refused)
-	}
-	rerr, ok := errors.AsType[*protocol.ResponseError](err)
-	if !ok {
-		return false
-	}
-	switch rerr.Code {
-	case statusAccessDenied, statusNoSuchUser, statusWrongPassword, statusLogonFailure, statusAccountRestriction,
-		statusInvalidLogonHours, statusInvalidWorkstation, statusPasswordExpired, statusAccountDisabled,
-		statusLogonTypeNotGranted, statusAccountExpired, statusPasswordMustChange, statusAccountLockedOut:
-		return true
 	}
 	return false
 }

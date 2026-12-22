@@ -2,8 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -123,51 +121,10 @@ func TestReconnectScansLogOnce(t *testing.T) {
 	})
 }
 
-// A pass ends when the telescope, where a scan found it, refuses the
-// sign-in on 445, though 4445 then hangs or doesn't connect.
-func TestReconnectRefusedWhereFound(t *testing.T) {
-	for _, mode := range []string{"start", "connect"} {
-		for _, hang := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/hang=%v", mode, hang), func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					start := time.Now()
-					dev := newDevice()
-					dev.set("MyWorks/a.fit", "abc", start.Add(-time.Hour))
-					dev.faults = map[string]remote.Fault{"MyWorks/a.fit": {After: 1, ReadErr: &protocol.TransportError{Err: io.EOF}}}
-					dev.use(t)
-					connected := dial
-					dial = func(ctx context.Context, endpoint string, log *slog.Logger) (remote.Session, error) {
-						switch n, _ := dev.counts(); {
-						case n == 0:
-							return connected(ctx, endpoint, log)
-						case time.Since(start) > time.Hour:
-							return nil, errors.New("the pass goes on")
-						case endpoint == "192.0.2.20:445":
-							return nil, &protocol.ResponseError{Code: 0xC000006D} // STATUS_LOGON_FAILURE
-						case hang:
-							<-ctx.Done()
-							return nil, ctx.Err()
-						}
-						return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
-					}
-					useLAN(t, &lanNet{answers: map[netip.Addr][3]string{netip.MustParseAddr("192.0.2.20"): {"SERIAL-A", "S50_A", "Seestar S50"}}})
-					useProfile(t, Saved{Endpoint: "192.0.2.20:445", LANSerial: "SERIAL-A", LANScan: mode, Dest: t.TempDir(), HistoryDir: t.TempDir()})
-					ctx, cancel := context.WithTimeout(t.Context(), 2*time.Hour)
-					defer cancel()
-					var stderr strings.Builder
-					code := run(ctx, []string{"sync", "--profile", "default", "--once", "--workers", "1"}, io.Discard, &stderr)
-					if code != exitFailure || time.Since(start) > 2*time.Minute || !strings.Contains(stderr.String(), `msg="pass failed"`) {
-						t.Errorf("exit %d after %v, want the pass failed at the first refusal:\n%s", code, time.Since(start), stderr.String())
-					}
-				})
-			})
-		}
-	}
-}
-
-// A refusal by another telescope that took the address the pass copied
-// from doesn't end the pass, which goes on once the scan finds its own.
-func TestReconnectRefusedByAnother(t *testing.T) {
+// Another telescope that took the address the pass copied from, and
+// refuses the sign-in, doesn't end the pass, which goes on once the scan
+// finds its own.
+func TestReconnectPastAnotherTelescope(t *testing.T) {
 	for _, mode := range []string{"start", "connect"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

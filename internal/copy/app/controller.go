@@ -562,7 +562,7 @@ func (c *controller) hooks(ctx context.Context) engine.Hooks {
 			case errors.Is(sum.Err, state.ErrFolderLocked):
 				st.state = stListFail
 			case sum.Err != nil && st.unreachable:
-				st.state, st.contact = stUnreachable, "err"
+				st.state = stUnreachable
 			case errors.Is(sum.Err, copier.ErrLost):
 				// The telescope kept dropping the connection mid-copy.
 				st.state, st.reachErr = stUnreachable, sum.Err

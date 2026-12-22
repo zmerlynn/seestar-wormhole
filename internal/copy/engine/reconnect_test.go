@@ -205,45 +205,47 @@ func TestReconnectOnceForAllWorkers(t *testing.T) {
 	checkCopied(t, o, files, "MyWorks/a.fit", "MyWorks/b.fit", "MyWorks/c.fit", "MyWorks/d.fit", "MyWorks/e.fit")
 }
 
-// A session lost when the server refuses another ends the pass at once with
-// that error; the files copied before stay copied, and the file cut off is
-// neither in place nor left as a temporary file.
+// A redial the server refuses, though the pass's first sign-in worked, is
+// logged and tried again like any other, and the pass copies everything
+// once a later try works.
 func TestReconnectRefused(t *testing.T) {
-	files := fiveFiles()
-	d := &dials{
-		files:  files,
-		faults: first(map[string]remote.Fault{"MyWorks/c.fit": {After: 3, ReadErr: readTimeout}}),
-		dialErr: func(n int) error {
-			if n > 1 {
-				return refused
-			}
-			return nil
-		},
-	}
-	o := syncOptions(t, files, nil)
-	o.Dial, o.Workers = d.dial, 1
-	var sum Summary
-	o.Hooks.PassDone = func(s Summary) { sum = s }
-	log, logs := logBuffer()
-	err := RunSync(t.Context(), o, log)
-	if want := "reconnect to device:445: " + refused.Error(); err == nil || err.Error() != want {
-		t.Fatalf("RunSync: got %v, want %q", err, want)
-	}
-	if n := d.count(); n != 2 {
-		t.Errorf("got %d dials, want 2", n)
-	}
-	if sum.Copied != 2 || len(sum.Failed) != 0 || sum.Err == nil {
-		t.Errorf("summary: got %+v, want 2 copied, none failed and the error", sum)
-	}
-	checkCopied(t, o, files, "MyWorks/a.fit", "MyWorks/b.fit")
-	for _, p := range []string{"MyWorks/c.fit", "MyWorks/d.fit"} {
-		if _, err := os.Lstat(filepath.Join(o.Dest, filepath.FromSlash(p))); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("%s: got %v, want it absent", p, err)
+	synctest.Test(t, func(t *testing.T) {
+		files := bubbleFiles()
+		d := &dials{
+			files:  files,
+			faults: first(map[string]remote.Fault{"MyWorks/c.fit": {After: 3, ReadErr: readTimeout}}),
+			dialErr: func(n int) error {
+				if n == 2 || n == 3 {
+					return refused
+				}
+				return nil
+			},
 		}
-	}
-	if out := logs(); !strings.Contains(out, `level=ERROR msg="pass failed" source=copy op=pass phase=connect reason=operation_failed copied=2 replaced=0 adopted=0 waiting=0 failed=0 unfinished=3 skipped=0 `) {
-		t.Errorf("log: want a pass failed line in phase connect with 2 copied and 3 unfinished, got\n%s", out)
-	}
+		o := syncOptions(t, files, nil)
+		o.Dial, o.Workers = d.dial, 1
+		var sum Summary
+		o.Hooks.PassDone = func(s Summary) { sum = s }
+		log, logs := logBuffer()
+		if err := RunSync(t.Context(), o, log); err != nil {
+			t.Fatalf("RunSync: %v", err)
+		}
+		if n := d.count(); n != 4 {
+			t.Errorf("got %d dials, want 4", n)
+		}
+		if sum.Copied != 5 || len(sum.Failed) != 0 || sum.Err != nil || sum.Stalls != 1 || sum.Reconnects != 1 {
+			t.Errorf("summary: got %+v, want 5 copied over 1 stall and 1 reconnect", sum)
+		}
+		out := logs()
+		for _, want := range []string{
+			` msg="reconnect failed; trying again" reconnect=1 tries=1 elapsed=0s wait=1s error=` + strconv.Quote("reconnect to device:445: "+refused.Error()) + "\n",
+			` msg=reconnected reconnect=1 tries=3 elapsed=3s` + "\n",
+		} {
+			if strings.Count(out, want) != 1 {
+				t.Errorf("log: want one line\n%s\ngot\n%s", want, out)
+			}
+		}
+		checkCopied(t, o, files, "MyWorks/a.fit", "MyWorks/b.fit", "MyWorks/c.fit", "MyWorks/d.fit", "MyWorks/e.fit")
+	})
 }
 
 // bubbleFiles are fiveFiles for a synctest bubble, whose clock starts in
@@ -701,30 +703,6 @@ func TestPassLineCountsStalls(t *testing.T) {
 			t.Errorf("summary: got %d stalls, %d reconnects and %v transferring, want 1, 1 and 6s", sum.Stalls, sum.Reconnects, sum.Transfer)
 		}
 	})
-}
-
-// A lost session that the server refuses to replace is a stall with no reconnect.
-func TestPassLineCountsFailedReconnect(t *testing.T) {
-	files := fiveFiles()
-	d := &dials{
-		files:  files,
-		faults: first(map[string]remote.Fault{"MyWorks/c.fit": {After: 3, ReadErr: readTimeout}}),
-		dialErr: func(n int) error {
-			if n > 1 {
-				return refused
-			}
-			return nil
-		},
-	}
-	o := syncOptions(t, files, nil)
-	o.Dial, o.Workers = d.dial, 1
-	log, logs := logBuffer()
-	if err := RunSync(t.Context(), o, log); err == nil {
-		t.Fatal("RunSync: got no error, want the failed reconnect")
-	}
-	if out := logs(); !strings.Contains(out, ` stalls=1 reconnects=0 error=`+strconv.Quote("reconnect to device:445: "+refused.Error())) {
-		t.Errorf("log: want stalls=1 reconnects=0 on the pass line, got\n%s", out)
-	}
 }
 
 // stallFirst is a session whose first Open waits until the session is

@@ -241,14 +241,15 @@ var ErrLost = errors.New("lost the connection to the device")
 // because a session found lost meanwhile was closed, is not a result yet.
 // The first worker to find a session lost logs it and calls redial, which
 // ends that session and returns a new one; the other workers wait for it,
-// then go on over the new session. A redial that fails is tried again,
-// after a wait, until one works or ctx is done, however long that takes.
+// then go on over the new session. A redial that fails, for any reason, is
+// tried again, after a wait, until one works or ctx is done, however long
+// that takes.
 // Each such file gets one more attempt, and its result is the outcome of
 // that: a file whose second attempt is cut off again fails. Run ends with
-// an error once the server refuses a redial ([remote.Refused]) or maxLosses
-// sessions in a row are lost with no file downloaded in between
-// ([ErrLost]), which failed redials don't count toward: the other files not
-// finished by then, started or not, get no result.
+// an error only once maxLosses sessions in a row are lost with no file
+// downloaded in between ([ErrLost]), which failed redials don't count
+// toward: the other files not finished by then, started or not, get no
+// result.
 // Calls to redial never overlap.
 //
 // A Copy, with or without Overwrite, is recorded as copied and a Replace as
@@ -464,10 +465,6 @@ func (l *link) lost(ctx context.Context, j job, err error) {
 			return
 		}
 		if ctx.Err() != nil {
-			return
-		}
-		if remote.Refused(err) {
-			l.err = err
 			return
 		}
 		if tries == 1 || time.Since(logged) >= retryLogEvery {

@@ -421,19 +421,20 @@ first did, and goes on. The files in progress start again from their
 beginning over the new connection; one whose second attempt is cut off too
 fails. Files already done stay done.
 
-If it can't connect again, the pass keeps trying, with no time limit, until it
-can or is stopped. The waits between tries grow from 1 second to 30, and a try
-that hangs is given up after 3 minutes. The first failed try is logged as
-`reconnect failed; trying again`, then one about every 5 minutes, and
-`reconnected` once a try works. The pass keeps the
+If it can't connect again, whatever the error, a refused sign-in included, the
+pass keeps trying, with no time limit, until it can or is stopped. The waits
+between tries grow from 1 second to 30, and a try that hangs is given up after
+3 minutes. The first failed try is logged as `reconnect failed; trying again`,
+then one about every 5 minutes, and `reconnected` once a try works. The pass
+keeps the
 [folder lock](selection-and-history.md#the-folder-lock) the whole time.
 
-The pass fails if the device answers and refuses the sign-in or access to the
-share, or if the connection is lost three times with no file copied in
-between; a try that fails doesn't count as a loss. The files it was to copy
-that neither finished nor failed are counted as `unfinished` in the
-`pass failed` line, and the next pass tries them again. A file's own failure,
-such as one not found or not allowed, never reconnects.
+Once files are copying, the pass fails only if the connection is lost three
+times in a row with no file copied in between; a try that fails doesn't count
+as a loss. The files it was to copy that neither finished nor failed are
+counted as `unfinished` in the `pass failed` line, and the next pass tries them
+again. A file's own failure, such as one not found or not allowed, never
+reconnects.
 
 A pass after the first that finds the [folder lock](selection-and-history.md#the-folder-lock) held
 by another sync or a delete is skipped: it logs `pass skipped` with
@@ -582,7 +583,7 @@ time=2026-11-02T03:00:00.000Z level=ERROR msg="pass failed" source=copy op=pass 
 | INFO | `reconnected` | `reconnect`, `tries`, `elapsed` | The connection is back after at least one failed try: `tries` tries, the one that worked included, in `elapsed`. A reconnect that works at once has no line. |
 | INFO | `skipped` | `path`, `exclude` | The file or folder matches the pattern `exclude`, the first one that matched, and is left out, by a pass or by `find`. Logged as the listing reaches it. A folder has one line; what is in it is not listed. See [selection](#selection). |
 | INFO | `pass done` | see below | A pass finished. |
-| ERROR | `pass failed` | `source`, `op`, `phase`, `reason`, see below, including `unfinished`, and `error` | The connection or a listing failed, the device refused to replace a lost connection, or the connection was lost three times with no file copied in between. |
+| ERROR | `pass failed` | `source`, `op`, `phase`, `reason`, see below, including `unfinished`, and `error` | The pass's first connection or a listing failed, or, while files were copying, the connection was lost three times in a row with no file copied in between. |
 | WARN | `pass failed` | `reason=destination_missing`, `dest` | `--dest` was removed while sync runs; see [a failed pass](#a-failed-pass). |
 | WARN | `pass skipped` | `reason=folder_busy`, `dest`, `error` | Another sync or a delete holds the [folder lock](selection-and-history.md#the-folder-lock) at a pass after the first. |
 | WARN | `reserved name` | `path`, the first such entry; `entries`, how many; `reason` | Top-level share entries named `.seestar-wormhole.lock` were left out; see [destination layout](#destination-layout). |

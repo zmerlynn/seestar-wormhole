@@ -43,7 +43,7 @@ type SyncOptions struct {
 	// Dial opens a pass's session, and, if a pass loses its session while
 	// it downloads ([remote.Lost]), the one that replaces it, which
 	// [Reconnecting] tells apart. A replacing dial that fails is called
-	// again until it works, unless the server refused ([remote.Refused]).
+	// again until it works or the pass is stopped.
 	Dial func(ctx context.Context, endpoint string) (remote.Session, error)
 	// Hooks report the passes' progress; a dry run calls only Listed,
 	// ToCopy and Decided.
@@ -90,9 +90,8 @@ type Summary struct {
 	// session or the listing failed, or, at a pass after the first, the
 	// folder lock was held (wrapping state.ErrFolderLocked) or the
 	// destination was removed; or, while it downloaded, its session was
-	// lost and the server refused another, or was lost too often (wrapping
-	// copier.ErrLost). Files the lost session left unfinished are then
-	// in Unfinished, not in Failed.
+	// lost too often (wrapping copier.ErrLost). Files the lost session left
+	// unfinished are then in Unfinished, not in Failed.
 	Err error
 }
 

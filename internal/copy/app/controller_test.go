@@ -518,26 +518,6 @@ func TestConnectAfterRedialTimeout(t *testing.T) {
 	}
 }
 
-// A lost connection the telescope refuses to replace ends the check as
-// unreachable.
-func TestCopyReconnectRefused(t *testing.T) {
-	e := newCopyEnv(t, fstest.MapFS{"MyWorks/a.jpg": image("abc")})
-	e.faults = map[string]remote.Fault{"MyWorks/a.jpg": {After: 1, ReadErr: &protocol.TransportError{Err: io.EOF}}}
-	connected := e.c.dial
-	e.c.dial = func(ctx context.Context, to Target) (remote.Session, error) {
-		if engine.Reconnecting(ctx) {
-			return nil, &protocol.ResponseError{Code: 0xC000006D} // STATUS_LOGON_FAILURE
-		}
-		return connected(ctx, to)
-	}
-	if err := e.c.start(e.set, Target{Endpoint: e.set.Address}); err != nil {
-		t.Fatal(err)
-	}
-	if v := e.wait(stUnreachable); v.Contact != "err" {
-		t.Errorf("refused: %+v", v)
-	}
-}
-
 // Stop during a download discards it, says so, and leaves no temp file.
 func TestCopyStopMidFile(t *testing.T) {
 	e := newCopyEnv(t, fstest.MapFS{"MyWorks/a.jpg": image("abc"), "MyWorks/big.fit": image(strings.Repeat("x", 1000))})
