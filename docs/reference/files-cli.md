@@ -421,9 +421,10 @@ first did, and goes on. The files in progress start again from their
 beginning over the new connection; one whose second attempt is cut off too
 fails. Files already done stay done. If the new connection fails, or the
 connection is lost three times with no file copied in between, the pass
-fails with that error; files not yet finished are counted as `unfinished` in
-the `pass failed` line and left for the next pass. A file's own failure, such
-as one not found or not allowed, never reconnects.
+fails with that error; the files it was to copy that neither finished nor
+failed are counted as `unfinished` in the `pass failed` line. The next pass
+tries both again. A file's own failure, such as one not found or not allowed,
+never reconnects.
 
 A pass after the first that finds the [folder lock](selection-and-history.md#the-folder-lock) held
 by another sync or a delete is skipped: it logs `pass skipped` with
