@@ -385,10 +385,10 @@ func (s *syncer) pass(ctx context.Context) (sum Summary) {
 }
 
 // redialLimit bounds one try at replacing a lost session, so that a dial
-// that hangs is given up and tried again. go-smb2 bounds each answer it
-// waits for at 30 seconds, but not the TCP connect, which the system may
-// give two minutes; a dial that follows the telescope scans for it only
-// after that. This leaves room for both.
+// that hangs is given up and tried again. Once connected, a dial is given
+// up after 30 seconds in which nothing arrives, but the TCP connect before
+// that may take the system two minutes, and a dial that follows the
+// telescope scans for it only after that. This leaves room for both.
 const redialLimit = 3 * time.Minute
 
 // reconnect dials the session that replaces a lost one, for up to
