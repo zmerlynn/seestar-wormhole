@@ -497,8 +497,9 @@ Sync runs until it receives Ctrl+C (SIGINT) or SIGTERM, or until the pass of
 - a file already renamed into place is still recorded;
 - the session logs off, a `pass stopped` line is logged, and sync exits 0.
 
-Files cut off by the stop are counted as `failed` in the `pass stopped` line,
-without a line each. A signal during the wait between passes exits 0 at once.
+Files cut off by the stop or not yet started are counted as `unfinished` in
+the `pass stopped` line, without a line each; `failed` there counts only files
+that failed before the stop. The next run copies the unfinished files. A signal during the wait between passes exits 0 at once.
 Only complete files are in the state, so the next run carries on where this
 one stopped.
 
@@ -572,7 +573,7 @@ time=2026-11-02T03:00:00.000Z level=ERROR msg="pass failed" source=copy op=pass 
 | WARN | `pass failed` | `reason=destination_missing`, `dest` | `--dest` was removed while sync runs; see [a failed pass](#a-failed-pass). |
 | WARN | `pass skipped` | `reason=folder_busy`, `dest`, `error` | Another sync or a delete holds the [folder lock](selection-and-history.md#the-folder-lock) at a pass after the first. |
 | WARN | `reserved name` | `path`, the first such entry; `entries`, how many; `reason` | Top-level share entries named `.seestar-wormhole.lock` were left out; see [destination layout](#destination-layout). |
-| INFO | `pass stopped` | see below | A signal stopped the pass. |
+| INFO | `pass stopped` | see below, with `unfinished` | A signal stopped the pass. |
 | INFO | `would copy` | `path`, `size`, and `overwrite=true` when it would replace a different local file | Dry run: the file would be downloaded and recorded as `copied`. |
 | INFO | `would replace` | `path`, `size` | Dry run: the file changed on the device and would be downloaded again. |
 | INFO | `would adopt` | `path`, `size` | Dry run: the file is already in the destination and would be hashed and recorded. |
@@ -609,7 +610,8 @@ WARN record listed above, without summary counts.
 | `replaced` | Files downloaded again and recorded as `replaced`. |
 | `adopted` | Files hashed in place and recorded as `adopted`. |
 | `waiting` | Files not ready yet. They have no line of their own. |
-| `failed` | Files that failed, each with its own `file failed` line, plus files cut off by a stop. |
+| `failed` | Files that failed, each with its own `file failed` line. |
+| `unfinished` | Only on `pass stopped`: files the pass was to copy, replace or adopt that the stop cut off or that were not started. They have no line of their own, and the next run copies them. 0 if the stop came before the listing ended. |
 | `skipped` | Files and folders an exclude left out, each with its own `skipped` line. What is in a skipped folder is not counted. |
 | `unmatched` | Files and folders that no `--include` selects and no exclude matches. They have no line of their own. What is in a folder that is not listed is not counted. Always 0 without `--include`. |
 | `bytes` | Bytes downloaded: the sizes of the copied and replaced files. |
