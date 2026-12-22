@@ -77,16 +77,21 @@ type Summary struct {
 	Stalls, Reconnects int
 	// Failed has each file that failed: first those the decisions refused,
 	// such as a bad name or a case clash, in path order, then those whose
-	// copy failed, as they finished. After a stop it also has the files
-	// cut off or not started.
+	// copy failed, as they finished.
 	Failed []Failure
+	// Unfinished counts the files the pass was to copy, replace or adopt
+	// that it neither finished nor failed: those a stop, or an Err while
+	// it downloaded, cut off or left not started. The line of a
+	// stopped or failed pass logs it. It is 0 if the pass ended before its
+	// listing was done.
+	Unfinished int
 	// Err is why the pass ended early: before copying anything, the
 	// session or the listing failed, or, at a pass after the first, the
 	// folder lock was held (wrapping state.ErrFolderLocked) or the
 	// destination was removed; or, while it downloaded, its session was
 	// lost and could not be replaced, or was lost too often (wrapping
 	// copier.ErrLost). Files the lost session left unfinished are then
-	// not in Failed.
+	// in Unfinished, not in Failed.
 	Err error
 }
 
@@ -340,9 +345,9 @@ func (s *syncer) pass(ctx context.Context) (sum Summary) {
 			h(r)
 		}
 		if r.Err != nil {
-			sum.Failed = append(sum.Failed, Failure{r.Decision.Path, r.Err.Error()})
-			// After a stop, every unfinished file fails for that reason.
+			// After a stop, a file with an error is unfinished, not failed.
 			if ctx.Err() == nil {
+				sum.Failed = append(sum.Failed, Failure{r.Decision.Path, r.Err.Error()})
 				s.log.Warn("file failed", "path", r.Decision.Path, "reason", r.Err)
 			}
 			return
@@ -371,6 +376,8 @@ func (s *syncer) pass(ctx context.Context) (sum Summary) {
 		sum.Err = err
 	}
 	sum.Waiting = counts.Wait
+	sum.Unfinished = counts.Copy + counts.Replace + counts.Adopt + counts.Fail -
+		sum.Copied - sum.Replaced - sum.Adopted - len(sum.Failed)
 	return sum
 }
 
@@ -389,9 +396,14 @@ func Reconnecting(ctx context.Context) bool {
 
 // logPass logs the pass line of sum.
 func (s *syncer) logPass(ctx context.Context, sum Summary) {
+	stopped := ctx.Err() != nil
 	args := []any{"copied", sum.Copied, "replaced", sum.Replaced, "adopted", sum.Adopted, "waiting", sum.Waiting,
-		"failed", len(sum.Failed), "skipped", sum.Skipped, "unmatched", sum.Unmatched, "bytes", sum.Bytes,
-		"elapsed", sum.Elapsed.Round(time.Millisecond)}
+		"failed", len(sum.Failed)}
+	if stopped || sum.Err != nil {
+		args = append(args, "unfinished", sum.Unfinished)
+	}
+	args = append(args, "skipped", sum.Skipped, "unmatched", sum.Unmatched, "bytes", sum.Bytes,
+		"elapsed", sum.Elapsed.Round(time.Millisecond))
 	if sum.Bytes > 0 && sum.Elapsed > 0 {
 		args = append(args, "rate", fmt.Sprintf("%.1fMiB/s", float64(sum.Bytes)/(1<<20)/sum.Elapsed.Seconds()))
 	}
@@ -404,7 +416,7 @@ func (s *syncer) logPass(ctx context.Context, sum Summary) {
 	}
 	args = append(args, "stalls", sum.Stalls, "reconnects", sum.Reconnects)
 	switch {
-	case ctx.Err() != nil:
+	case stopped:
 		s.log.Info("pass stopped", args...)
 	case sum.Err != nil:
 		s.log.Error("pass failed", append(append(diagnostic.OpKeys(diagnostic.SourceCopy, diagnostic.OpPass, sum.Err), args...), "error", sum.Err)...)

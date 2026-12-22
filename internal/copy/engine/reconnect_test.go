@@ -233,8 +233,8 @@ func TestReconnectDialFails(t *testing.T) {
 			t.Errorf("%s: got %v, want it absent", p, err)
 		}
 	}
-	if out := logs(); !strings.Contains(out, `level=ERROR msg="pass failed" source=copy op=pass phase=connect `) {
-		t.Errorf("log: want a pass failed line in phase connect, got\n%s", out)
+	if out := logs(); !strings.Contains(out, `level=ERROR msg="pass failed" source=copy op=pass phase=connect reason=operation_failed copied=2 replaced=0 adopted=0 waiting=0 failed=0 unfinished=3 skipped=0 `) {
+		t.Errorf("log: want a pass failed line in phase connect with 2 copied and 3 unfinished, got\n%s", out)
 	}
 }
 
@@ -265,6 +265,9 @@ func TestReconnectLimit(t *testing.T) {
 	}
 	if len(sum.Failed) != 1 || sum.Failed[0].Path != "MyWorks/a.fit" || sum.Copied != 0 {
 		t.Errorf("summary: got %+v, want only MyWorks/a.fit failed", sum)
+	}
+	if out := logs(); !strings.Contains(out, ` copied=0 replaced=0 adopted=0 waiting=0 failed=1 unfinished=4 skipped=0 `) {
+		t.Errorf("log: want a pass failed line with 1 failed and 4 unfinished, got\n%s", out)
 	}
 	checkNoTemp(t, o.Dest)
 }

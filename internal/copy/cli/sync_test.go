@@ -338,7 +338,7 @@ func TestSyncOnce(t *testing.T) {
 			}},
 		{name: "listing fails", files: []string{"MyWorks/sub/a.fit", "Autorun/Dark/a.fit"}, unreadable: []string{"MyWorks/sub"}, code: exitFailure,
 			log: []string{
-				`level=ERROR msg="pass failed" source=copy op=pass phase=pass reason=permission_denied copied=0 replaced=0 adopted=0 waiting=0 failed=0 skipped=0 unmatched=0 bytes=0 elapsed=`,
+				`level=ERROR msg="pass failed" source=copy op=pass phase=pass reason=permission_denied copied=0 replaced=0 adopted=0 waiting=0 failed=0 unfinished=0 skipped=0 unmatched=0 bytes=0 elapsed=`,
 				` error="list the share: readdir MyWorks/sub: permission denied"` + "\n",
 				`level=ERROR msg="sync failed" error="list the share: readdir MyWorks/sub: permission denied"`,
 			}},
@@ -422,7 +422,7 @@ func TestSyncRetriesFailedPass(t *testing.T) {
 			code <- run(ctx, []string{"sync", "--endpoint", "h:445", "--dest", dest, "--history-dir", stateDir, "--interval", "1m"}, io.Discard, logs)
 		}()
 		synctest.Wait()
-		if got, want := logs.Take(), logLines(t0, `INFO msg="sync starting" dest=`+dest+` dry_run=false`, `INFO msg=connecting endpoint=h:445`, `ERROR msg="pass failed" source=copy op=pass phase=connect reason=operation_failed copied=0 replaced=0 adopted=0 waiting=0 failed=0 skipped=0 unmatched=0 bytes=0 elapsed=0s stalls=0 reconnects=0 error="connect to h:445: connection refused"`); got != want {
+		if got, want := logs.Take(), logLines(t0, `INFO msg="sync starting" dest=`+dest+` dry_run=false`, `INFO msg=connecting endpoint=h:445`, `ERROR msg="pass failed" source=copy op=pass phase=connect reason=operation_failed copied=0 replaced=0 adopted=0 waiting=0 failed=0 unfinished=0 skipped=0 unmatched=0 bytes=0 elapsed=0s stalls=0 reconnects=0 error="connect to h:445: connection refused"`); got != want {
 			t.Fatalf("first pass log %q, want %q", got, want)
 		}
 		time.Sleep(time.Minute)
@@ -452,14 +452,14 @@ func TestSyncStopWhileListing(t *testing.T) {
 		if code != exitOK {
 			t.Errorf("exit %d after a stop, want 0", code)
 		}
-		if got, want := stderr.String(), logLines(t0, `INFO msg="sync starting" dest=`+dest+` dry_run=false`, `INFO msg=connecting endpoint=h:445`, `INFO msg="listing the share"`, `INFO msg="pass stopped" copied=0 replaced=0 adopted=0 waiting=0 failed=0 skipped=0 unmatched=0 bytes=0 elapsed=0s stalls=0 reconnects=0`); got != want {
+		if got, want := stderr.String(), logLines(t0, `INFO msg="sync starting" dest=`+dest+` dry_run=false`, `INFO msg=connecting endpoint=h:445`, `INFO msg="listing the share"`, `INFO msg="pass stopped" copied=0 replaced=0 adopted=0 waiting=0 failed=0 unfinished=0 skipped=0 unmatched=0 bytes=0 elapsed=0s stalls=0 reconnects=0`); got != want {
 			t.Errorf("log %q, want %q", got, want)
 		}
 	})
 }
 
 // Each file is logged when it finishes, while another is still being read,
-// and a stop then fails the unfinished file without a line for it.
+// and a stop then counts the unfinished file without a line for it.
 func TestSyncLogsEachFileAsItFinishes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		t0 := time.Now()
@@ -485,7 +485,7 @@ func TestSyncLogsEachFileAsItFinishes(t *testing.T) {
 		if c := <-code; c != exitOK {
 			t.Errorf("exit %d after a stop, want 0", c)
 		}
-		if got, want := logs.Take(), logLines(t0, `INFO msg="pass stopped" copied=1 replaced=0 adopted=0 waiting=0 failed=1 skipped=0 unmatched=0 bytes=3 elapsed=0s stalls=0 reconnects=0`); got != want {
+		if got, want := logs.Take(), logLines(t0, `INFO msg="pass stopped" copied=1 replaced=0 adopted=0 waiting=0 failed=0 unfinished=1 skipped=0 unmatched=0 bytes=3 elapsed=0s stalls=0 reconnects=0`); got != want {
 			t.Errorf("log after the stop %q, want %q", got, want)
 		}
 	})
@@ -508,7 +508,7 @@ func TestSyncStopMidFile(t *testing.T) {
 	if code != exitOK {
 		t.Errorf("exit %d after a stop, want 0\n%s", code, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), `msg="pass stopped" copied=0 replaced=0 adopted=0 waiting=0 failed=2 skipped=0 unmatched=0 bytes=0 `) ||
+	if !strings.Contains(stderr.String(), `msg="pass stopped" copied=0 replaced=0 adopted=0 waiting=0 failed=0 unfinished=2 skipped=0 unmatched=0 bytes=0 `) ||
 		strings.Contains(stderr.String(), "level=WARN") || strings.Contains(stderr.String(), "level=ERROR") {
 		t.Errorf("log after a stop:\n%s\nwant only the stopped pass's summary", stderr.String())
 	}
@@ -524,6 +524,45 @@ func TestSyncStopMidFile(t *testing.T) {
 	if dials, closes := dev.counts(); dials != 1 || closes != 1 {
 		t.Errorf("%d sessions dialed and %d closed, want 1 and 1", dials, closes)
 	}
+}
+
+// A stopped pass counts the files that failed before the stop, in the plan
+// or in the copy, apart from those the stop cut off or left not started,
+// and exits 0. The next run copies the unfinished files.
+func TestSyncStopAfterFailures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now()
+		dest, stateDir := t.TempDir(), t.TempDir()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		dev := newDevice()
+		for _, p := range []string{"MyWorks/X.fit", "MyWorks/x.fit", "MyWorks/a.fit", "MyWorks/b.fit", "MyWorks/c.fit", "MyWorks/d.fit", "MyWorks/e.fit"} {
+			dev.set(p, "abc", t0.Add(-time.Hour))
+		}
+		dev.faults = map[string]remote.Fault{
+			"MyWorks/b.fit": {OpenErr: errors.New("open refused")},
+			"MyWorks/c.fit": {After: 1, Stall: cancel},
+		}
+		dev.use(t)
+		args := []string{"sync", "--endpoint", "h:445", "--dest", dest, "--history-dir", stateDir, "--workers", "1", "--once"}
+		var stderr bytes.Buffer
+		if code := run(ctx, args, io.Discard, &stderr); code != exitOK {
+			t.Errorf("exit %d after a stop, want 0", code)
+		}
+		if want := logLines(t0, `INFO msg="pass stopped" copied=1 replaced=0 adopted=0 waiting=0 failed=3 unfinished=3 skipped=0 unmatched=0 bytes=3 elapsed=0s stalls=0 reconnects=0`); !strings.HasSuffix(stderr.String(), want) {
+			t.Errorf("log:\n%s\nwant it to end with:\n%s", stderr.String(), want)
+		}
+		if n := strings.Count(stderr.String(), `msg="file failed"`); n != 3 {
+			t.Errorf("%d file failed lines, want 3:\n%s", n, stderr.String())
+		}
+
+		dev.faults = nil
+		stderr.Reset()
+		run(t.Context(), args, io.Discard, &stderr)
+		if want := `msg="pass done" copied=4 replaced=0 adopted=0 waiting=0 failed=2 skipped=0 `; !strings.Contains(stderr.String(), want) {
+			t.Errorf("next run's log lacks %q:\n%s", want, stderr.String())
+		}
+	})
 }
 
 // pendingSession models a request a silent server never answers: canceling
