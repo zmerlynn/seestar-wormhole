@@ -26,11 +26,11 @@ const (
 )
 
 // Lost reports whether err, from a call on an [SMB] session, says that the
-// session itself is gone, not just the call: the connection broke, timed
-// out (go-smb2 gives a server 30 seconds to send each packet) or was
-// closed, or the server ended the session or disconnected the share. Every
-// later call on that session fails too. A refusal of one file, such as one
-// not found or not allowed, is not a lost session.
+// session itself is gone, not just the call: the connection broke or was
+// closed, nothing arrived on it for 30 seconds while a call waited, or the
+// server ended the session or disconnected the share. Every later call on
+// that session fails too. A refusal of one file, such as one not found or
+// not allowed, is not a lost session.
 func Lost(err error) bool {
 	if _, ok := errors.AsType[*protocol.TransportError](err); ok || errors.Is(err, net.ErrClosed) {
 		return true
@@ -49,9 +49,11 @@ func Lost(err error) bool {
 // go-smb2 does not give up on a request it has sent when that request's
 // context is canceled: it waits for the server's answer, or for the
 // connection to close. So an SMB method whose ctx is canceled may not return
-// while a server that is connected but silent holds its request. The ctx
-// given to Dial is the session's lifetime; canceling it, or calling Close,
-// logs off and closes the connection, which ends every pending request.
+// at once while a server that is connected but silent holds its request: it
+// returns when the session ends, which [silence] brings about once nothing
+// at all has arrived for 30 seconds. The ctx given to Dial is the session's
+// lifetime; canceling it, or calling Close, logs off and closes the
+// connection, which ends every pending request.
 type SMB struct {
 	endpoint string
 	session  *smb2.Session
@@ -59,6 +61,8 @@ type SMB struct {
 	// stopWatch stops the watcher that closes the session when the Dial
 	// context is done.
 	stopWatch func() bool
+	// silence counts every call that waits on the server.
+	silence *silence
 }
 
 var _ Session = (*SMB)(nil)
@@ -73,10 +77,18 @@ var _ Session = (*SMB)(nil)
 // log gets the record of a panic recovered in the callbacks ctx runs; nil
 // discards it.
 func Dial(ctx context.Context, endpoint string, log *slog.Logger) (*SMB, error) {
-	return dial(ctx, endpoint, newDialer(), log)
+	return dial(ctx, endpoint, tcp(endpoint), newDialer(), log)
 }
 
-// newDialer is the fixed go-smb2 configuration Dial uses.
+// tcp opens a TCP connection to endpoint, as go-smb2 itself would.
+func tcp(endpoint string) Conn {
+	return func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", endpoint)
+	}
+}
+
+// newDialer is the fixed go-smb2 configuration Dial uses. signIn sets its
+// TransportDialer.
 func newDialer() *smb2.Dialer {
 	return &smb2.Dialer{
 		Credentials: auth.NTLMCredential{User: "guest", Password: ""},
@@ -85,8 +97,8 @@ func newDialer() *smb2.Dialer {
 	}
 }
 
-func dial(ctx context.Context, endpoint string, dialer *smb2.Dialer, log *slog.Logger) (*SMB, error) {
-	return dialShare(ctx, endpoint, dialer, ShareName, log)
+func dial(ctx context.Context, endpoint string, conn Conn, dialer *smb2.Dialer, log *slog.Logger) (*SMB, error) {
+	return dialShare(ctx, endpoint, conn, dialer, ShareName, log)
 }
 
 // Reach checks that an SMB server lets a guest in at endpoint, host:port:
@@ -94,15 +106,19 @@ func dial(ctx context.Context, endpoint string, dialer *smb2.Dialer, log *slog.L
 // drops the connection without logging off. It mounts no share, so it
 // takes about half of Test's round trips.
 func Reach(ctx context.Context, endpoint string) error {
-	return reach(ctx, endpoint, newDialer())
+	return reach(ctx, endpoint, tcp(endpoint), newDialer())
 }
 
-func reach(ctx context.Context, endpoint string, dialer *smb2.Dialer) error {
+func reach(ctx context.Context, endpoint string, conn Conn, dialer *smb2.Dialer) error {
 	if host, port, err := net.SplitHostPort(endpoint); err != nil || host == "" || port == "" {
 		return fmt.Errorf("endpoint %q is not host:port", endpoint)
 	}
-	session, err := dialer.Dial(ctx, endpoint)
+	quiet := &silence{log: slog.New(slog.DiscardHandler)}
+	quiet.start()
+	defer quiet.stop()
+	session, via, err := signIn(ctx, endpoint, conn, dialer, quiet)
 	if err != nil {
+		via.close()
 		return fmt.Errorf("dial %s: %w", endpoint, err)
 	}
 	_ = session.Abort()
@@ -117,23 +133,43 @@ var (
 )
 
 // dialShare is dial for the share named share; only tests name another.
-func dialShare(ctx context.Context, endpoint string, dialer *smb2.Dialer, share string, log *slog.Logger) (*SMB, error) {
+func dialShare(ctx context.Context, endpoint string, conn Conn, dialer *smb2.Dialer, share string, log *slog.Logger) (*SMB, error) {
 	// go-smb2 would add port 445 to a bare host, and an empty host dials
 	// the local machine; both would connect somewhere the caller did not name.
 	if host, port, err := net.SplitHostPort(endpoint); err != nil || host == "" || port == "" {
 		return nil, fmt.Errorf("endpoint %q is not host:port", endpoint)
 	}
-	return open(ctx, endpoint, endpoint, dialer, share, log)
+	return open(ctx, endpoint, endpoint, conn, dialer, share, log)
 }
 
-// open dials server with dialer, logs in and mounts share. server is the
-// name go-smb2 is given; name is the one error text shows.
-func open(ctx context.Context, name, server string, dialer *smb2.Dialer, share string, log *slog.Logger) (*SMB, error) {
+// signIn logs in to server with dialer, over a stream conn opens and quiet
+// watches. The caller closes the returned transport if this or a later
+// step fails.
+func signIn(ctx context.Context, server string, conn Conn, dialer *smb2.Dialer, quiet *silence) (*smb2.Session, *connTransport, error) {
+	via := &connTransport{conn: conn, silence: quiet}
+	d := *dialer
+	d.TransportDialer = via
+	// go-smb2's Dial closes its connection itself when ctx is canceled.
+	session, err := d.Dial(ctx, server)
+	return session, via, err
+}
+
+// open logs in to server with dialer, over a stream conn opens, and mounts
+// share. server is the name go-smb2 is given; name is the one error text
+// shows. If a step fails, the stream is closed.
+func open(ctx context.Context, name, server string, conn Conn, dialer *smb2.Dialer, share string, log *slog.Logger) (_ *SMB, err error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	// go-smb2's Dial closes its connection itself when ctx is canceled.
-	session, err := dialer.Dial(ctx, server)
+	quiet := &silence{log: log}
+	quiet.start()
+	defer quiet.stop()
+	session, via, err := signIn(ctx, server, conn, dialer, quiet)
+	defer func() {
+		if err != nil {
+			via.close()
+		}
+	}()
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", name, err)
 	}
@@ -145,7 +181,7 @@ func open(ctx context.Context, name, server string, dialer *smb2.Dialer, share s
 		defer guard.Recover(log, "closing the device session")
 		_ = closeSession(session)
 	})
-	return &SMB{endpoint: name, session: session, share: mounted, stopWatch: stop}, nil
+	return &SMB{endpoint: name, session: session, share: mounted, stopWatch: stop, silence: quiet}, nil
 }
 
 // Conn opens a stream to the telescope's SMB server. It returns once the
@@ -167,25 +203,18 @@ func DialVia(ctx context.Context, name string, conn Conn, log *slog.Logger) (*SM
 }
 
 func dialVia(ctx context.Context, name string, conn Conn, dialer *smb2.Dialer, log *slog.Logger) (*SMB, error) {
-	via := &connTransport{conn: conn}
-	d := *dialer
-	d.TransportDialer = via
-	s, err := open(ctx, name, viaServer, &d, ShareName, log)
-	if err != nil {
-		via.close()
-		return nil, err
-	}
-	return s, nil
+	return open(ctx, name, viaServer, conn, dialer, ShareName, log)
 }
 
 // connTransport is a go-smb2 TransportDialer over the streams conn opens.
-// It keeps each stream it handed out, so DialVia can close them on failure
+// It keeps each stream it handed out, so open can close them on failure
 // whatever go-smb2 has already closed.
 type connTransport struct {
-	conn Conn
+	conn    Conn
+	silence *silence
 
 	mu    sync.Mutex
-	conns []*onceConn
+	conns []*sessionConn
 }
 
 func (c *connTransport) Dial(ctx context.Context, _ string) (smb2.Transport, error) {
@@ -193,11 +222,12 @@ func (c *connTransport) Dial(ctx context.Context, _ string) (smb2.Transport, err
 	if err != nil {
 		return nil, err
 	}
-	oc := &onceConn{Conn: nc}
+	sc := &sessionConn{Conn: nc, silence: c.silence}
 	c.mu.Lock()
-	c.conns = append(c.conns, oc)
+	c.conns = append(c.conns, sc)
 	c.mu.Unlock()
-	return smb2.NewTransport(oc), nil
+	c.silence.opened(sc)
+	return smb2.NewTransport(sc.stream()), nil
 }
 
 // close closes every stream Dial handed out.
@@ -206,21 +236,9 @@ func (c *connTransport) close() {
 	conns := c.conns
 	c.conns = nil
 	c.mu.Unlock()
-	for _, oc := range conns {
-		_ = oc.Close()
+	for _, sc := range conns {
+		_ = sc.Close()
 	}
-}
-
-// onceConn closes its stream once, however often it is closed.
-type onceConn struct {
-	net.Conn
-	once sync.Once
-	err  error
-}
-
-func (c *onceConn) Close() error {
-	c.once.Do(func() { c.err = c.Conn.Close() })
-	return c.err
 }
 
 // mount mounts share. On failure it has closed the session. Canceling
@@ -249,6 +267,17 @@ func mount(ctx context.Context, session *smb2.Session, share string, log *slog.L
 
 // Walk lists the share; see Session.
 func (s *SMB) Walk(ctx context.Context, skip func(string, bool) bool, kept func(Entry)) ([]Entry, error) {
+	if f := skip; f != nil {
+		skip = func(p string, dir bool) (out bool) {
+			s.silence.pause(func() { out = f(p, dir) })
+			return out
+		}
+	}
+	if f := kept; f != nil {
+		kept = func(e Entry) { s.silence.pause(func() { f(e) }) }
+	}
+	s.silence.start()
+	defer s.silence.stop()
 	entries, err := walk(ctx, s.share.WithContext(ctx), skip, kept)
 	if err != nil {
 		return nil, fmt.Errorf("walk on %s: %w", s.endpoint, err)
@@ -262,6 +291,8 @@ func (s *SMB) ReadDir(ctx context.Context, dir string) ([]Entry, error) {
 	if !validDir(dir) {
 		return nil, &fs.PathError{Op: "readdir", Path: dir, Err: fs.ErrInvalid}
 	}
+	s.silence.start()
+	defer s.silence.stop()
 	entries, err := readDir(s.share.WithContext(ctx), dir)
 	if rerr, ok := errors.AsType[*protocol.ResponseError](err); ok && rerr.Code == statusNotADirectory {
 		return nil, &fs.PathError{Op: "readdir", Path: dir, Err: ErrNotDir}
@@ -279,11 +310,13 @@ func (s *SMB) Open(ctx context.Context, path string) (File, error) {
 	if !ValidPath(path) {
 		return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrInvalid}
 	}
+	s.silence.start()
+	defer s.silence.stop()
 	f, err := s.share.Open(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("open %q on %s: %w", path, s.endpoint, err)
 	}
-	return &smbFile{ctx: ctx, f: f}, nil
+	return &smbFile{ctx: ctx, f: f, silence: s.silence}, nil
 }
 
 // Close logs off and closes the connection, which ends every pending call.
@@ -296,23 +329,44 @@ func (s *SMB) Close() error {
 
 // smbFile binds a go-smb2 File to its Open context and exposes only reads.
 type smbFile struct {
-	ctx context.Context
-	f   *smb2.File
+	ctx     context.Context
+	f       *smb2.File
+	silence *silence
 }
 
-func (f *smbFile) Read(p []byte) (int, error) { return f.f.Read(f.ctx, p) }
+func (f *smbFile) Read(p []byte) (int, error) {
+	f.silence.start()
+	defer f.silence.stop()
+	return f.f.Read(f.ctx, p)
+}
 
 // Seek moves the file's offset; io.SeekEnd asks the server for the size.
 func (f *smbFile) Seek(offset int64, whence int) (int64, error) {
+	f.silence.start()
+	defer f.silence.stop()
 	return f.f.Seek(f.ctx, offset, whence)
 }
 
 // Stat asks the server for the open file's information.
-func (f *smbFile) Stat() (fs.FileInfo, error) { return f.f.Stat(f.ctx) }
+func (f *smbFile) Stat() (fs.FileInfo, error) {
+	f.silence.start()
+	defer f.silence.stop()
+	return f.f.Stat(f.ctx)
+}
 
-// WriteTo uses go-smb2's pipelined copy.
-func (f *smbFile) WriteTo(w io.Writer) (int64, error) { return f.f.WriteTo(f.ctx, w) }
+// WriteTo uses go-smb2's pipelined copy. It collects the replies to every
+// read it sent before it writes them to w, so it waits on nothing from the
+// server while w writes.
+func (f *smbFile) WriteTo(w io.Writer) (int64, error) {
+	f.silence.start()
+	defer f.silence.stop()
+	return f.f.WriteTo(f.ctx, pausingWriter{w, f.silence})
+}
 
 // Close uses the Open context, so it returns at once after a cancel; the
 // server then drops the handle when the session logs off.
-func (f *smbFile) Close() error { return f.f.Close(f.ctx) }
+func (f *smbFile) Close() error {
+	f.silence.start()
+	defer f.silence.stop()
+	return f.f.Close(f.ctx)
+}

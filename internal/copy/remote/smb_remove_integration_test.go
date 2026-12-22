@@ -19,7 +19,7 @@ import (
 func scratch(t *testing.T, dir string) (*SMBRemover, *smb2.Share) {
 	t.Helper()
 	ctx := t.Context()
-	s, err := dialShare(ctx, endpoint(t), newDialer(), "scratch", nil)
+	s, err := dialShare(ctx, endpoint(t), tcp(endpoint(t)), newDialer(), "scratch", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
