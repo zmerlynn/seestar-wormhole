@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/spf13/pflag"
+	"github.com/zmerlynn/seestar-wormhole/internal/copy/engine"
 	"github.com/zmerlynn/seestar-wormhole/internal/copy/remote"
 	"github.com/zmerlynn/seestar-wormhole/internal/diagnostic"
 	"github.com/zmerlynn/seestar-wormhole/internal/landiscovery"
@@ -161,6 +162,15 @@ func followSearch[T io.Closer](ctx context.Context, f *follow, log *slog.Logger,
 			log.Log(ctx, level, msg, keys...)
 		}
 	}
+	// failed logs a search that didn't connect: each one, but only once in
+	// a row while a pass tries again and again to reconnect.
+	failed := func(state, msg string) {
+		if engine.Reconnecting(ctx) {
+			once(state, slog.LevelWarn, msg, telescopeKeys(f, r)...)
+			return
+		}
+		log.Warn(msg, telescopeKeys(f, r)...)
+	}
 	switch {
 	case err == nil && r.Moved:
 		once("moved\x00"+r.Endpoint, slog.LevelInfo, "found the telescope at another address on this network", telescopeKeys(f, r)...)
@@ -169,9 +179,9 @@ func followSearch[T io.Closer](ctx context.Context, f *follow, log *slog.Logger,
 	case err == nil:
 		f.last = ""
 	case r.Conflict && r.Seen == nil:
-		log.Warn("another telescope answers at the saved address, and a scan of this network didn't find the saved one", telescopeKeys(f, r)...)
+		failed("other", "another telescope answers at the saved address, and a scan of this network didn't find the saved one")
 	case r.Seen != nil:
-		log.Warn("found the telescope on this network, but it didn't connect where it answered", telescopeKeys(f, r)...)
+		failed("not connected", "found the telescope on this network, but it didn't connect where it answered")
 	}
 	return v, r.Endpoint, err
 }

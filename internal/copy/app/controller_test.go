@@ -13,11 +13,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/fstest"
 	"testing/synctest"
 	"time"
+
+	"github.com/hirochachacha/go-smb2/v2/x/protocol"
 
 	"github.com/zmerlynn/seestar-wormhole/internal/copy/copier"
 	"github.com/zmerlynn/seestar-wormhole/internal/copy/engine"
@@ -393,6 +396,78 @@ func TestChangeAfterCopyOnce(t *testing.T) {
 				t.Errorf("after the change: state %q, outcome %q, contact %q", c.st.state, c.st.outcome, c.st.contact)
 			}
 		})
+	}
+}
+
+// During an outage mid-copy the page goes on showing the copy, with the
+// contact connecting, however many tries fail; Stop ends it, and a try that
+// works ends in a finished check.
+func TestCopyDuringOutage(t *testing.T) {
+	for _, stop := range []bool{true, false} {
+		t.Run(fmt.Sprintf("stop=%v", stop), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old := time.Now().Add(-time.Hour) // the bubble's clock starts in 2000
+				e := newCopyEnv(t, fstest.MapFS{"MyWorks/a.jpg": {Data: []byte("abc"), ModTime: old}})
+				e.faults = map[string]remote.Fault{"MyWorks/a.jpg": {After: 1, ReadErr: &protocol.TransportError{Err: io.EOF}}}
+				connected := e.c.dial
+				var back atomic.Bool
+				e.c.dial = func(ctx context.Context, to Target) (remote.Session, error) {
+					if engine.Reconnecting(ctx) {
+						if !back.Load() {
+							return nil, errors.New("connection refused")
+						}
+						e.mu.Lock()
+						e.faults = nil
+						e.mu.Unlock()
+					}
+					return connected(ctx, to)
+				}
+				if err := e.c.start(e.set, Target{Endpoint: e.set.Address}); err != nil {
+					t.Fatal(err)
+				}
+				for range 60 {
+					time.Sleep(time.Minute)
+					synctest.Wait()
+					if v := e.c.view(time.Now()); v.State != stCopying || v.Contact != "connecting" || !v.On {
+						t.Fatalf("during the outage: %+v", v)
+					}
+				}
+				if stop {
+					e.c.stop()
+					synctest.Wait()
+					if v := e.c.view(time.Now()); v.State != stStopped || v.On {
+						t.Errorf("after Stop: %+v", v)
+					}
+					return
+				}
+				back.Store(true)
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if v := e.c.view(time.Now()); v.State != stUpToDate || v.Contact != "ok" {
+					t.Errorf("after the outage: %+v", v)
+				}
+			})
+		})
+	}
+}
+
+// A lost connection the telescope refuses to replace ends the check as
+// unreachable.
+func TestCopyReconnectRefused(t *testing.T) {
+	e := newCopyEnv(t, fstest.MapFS{"MyWorks/a.jpg": image("abc")})
+	e.faults = map[string]remote.Fault{"MyWorks/a.jpg": {After: 1, ReadErr: &protocol.TransportError{Err: io.EOF}}}
+	connected := e.c.dial
+	e.c.dial = func(ctx context.Context, to Target) (remote.Session, error) {
+		if engine.Reconnecting(ctx) {
+			return nil, &protocol.ResponseError{Code: 0xC000006D} // STATUS_LOGON_FAILURE
+		}
+		return connected(ctx, to)
+	}
+	if err := e.c.start(e.set, Target{Endpoint: e.set.Address}); err != nil {
+		t.Fatal(err)
+	}
+	if v := e.wait(stUnreachable); v.Contact != "err" {
+		t.Errorf("refused: %+v", v)
 	}
 }
 

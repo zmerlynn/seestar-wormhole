@@ -42,7 +42,8 @@ type SyncOptions struct {
 	Workers int
 	// Dial opens a pass's session, and, if a pass loses its session while
 	// it downloads ([remote.Lost]), the one that replaces it, which
-	// [Reconnecting] tells apart.
+	// [Reconnecting] tells apart. A replacing dial that fails is called
+	// again until it works, unless the server refused ([remote.Refused]).
 	Dial func(ctx context.Context, endpoint string) (remote.Session, error)
 	// Hooks report the passes' progress; a dry run calls only Listed,
 	// ToCopy and Decided.
@@ -70,7 +71,7 @@ type Summary struct {
 	Elapsed time.Duration
 	// Transfer is the time from the first download's start to the last
 	// one's end, as [copier.Stats] has it: Elapsed without connecting,
-	// listing, or adopting before or after the downloads.
+	// reconnecting, listing, or adopting before or after the downloads.
 	Transfer time.Duration
 	// Stalls counts the sessions lost while files downloaded, and
 	// Reconnects those replaced; see [copier.Stats].
@@ -89,7 +90,7 @@ type Summary struct {
 	// session or the listing failed, or, at a pass after the first, the
 	// folder lock was held (wrapping state.ErrFolderLocked) or the
 	// destination was removed; or, while it downloaded, its session was
-	// lost and could not be replaced, or was lost too often (wrapping
+	// lost and the server refused another, or was lost too often (wrapping
 	// copier.ErrLost). Files the lost session left unfinished are then
 	// in Unfinished, not in Failed.
 	Err error
@@ -295,7 +296,8 @@ type syncer struct {
 // the includes left out, once every worker is joined. The caller logs the
 // summary and calls PassDone. If the session or a listing fails, nothing
 // is copied. A session lost while files download is closed and dialed
-// again, as [copier.Copier.Run] says.
+// again until that works, as [copier.Copier.Run] says; the folder lock
+// stays held meanwhile.
 func (s *syncer) pass(ctx context.Context) (sum Summary) {
 	start := time.Now()
 	defer func() { sum.Elapsed = time.Since(start) }()
@@ -329,9 +331,11 @@ func (s *syncer) pass(ctx context.Context) (sum Summary) {
 		h(downloads(decisions))
 	}
 	redial := func(ctx context.Context) (remote.Session, error) {
-		sess.Close()
-		sess = nil
-		next, err := s.opts.Dial(context.WithValue(ctx, reconnectKey{}, true), s.opts.Endpoint)
+		if sess != nil {
+			sess.Close()
+			sess = nil
+		}
+		next, err := s.reconnect(ctx)
 		if err != nil {
 			return nil, diagnostic.At("connect", fmt.Errorf("reconnect to %s: %w", s.opts.Endpoint, err))
 		}
@@ -381,6 +385,36 @@ func (s *syncer) pass(ctx context.Context) (sum Summary) {
 	return sum
 }
 
+// redialLimit bounds one try at replacing a lost session, so that a dial
+// that hangs is given up and tried again. go-smb2 bounds each answer it
+// waits for at 30 seconds, but not the TCP connect, which the system may
+// give two minutes; a dial that follows the telescope scans for it only
+// after that. This leaves room for both.
+const redialLimit = 3 * time.Minute
+
+// reconnect dials the session that replaces a lost one, for up to
+// redialLimit. The session lives as long as ctx, as the first one does.
+func (s *syncer) reconnect(ctx context.Context) (remote.Session, error) {
+	dctx, cancel := context.WithCancel(context.WithValue(ctx, reconnectKey{}, true))
+	timer := time.AfterFunc(redialLimit, cancel)
+	sess, err := s.opts.Dial(dctx, s.opts.Endpoint)
+	inTime := timer.Stop()
+	if err == nil && inTime {
+		return remote.OnClose(sess, cancel), nil
+	}
+	cancel()
+	if err == nil {
+		sess.Close()
+	}
+	if !inTime && ctx.Err() == nil {
+		return nil, fmt.Errorf("no connection after %v: %w", redialLimit, context.DeadlineExceeded)
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	return nil, err
+}
+
 // reconnectKey marks the context of a [SyncOptions.Dial] call that
 // replaces a lost session; see [Reconnecting].
 type reconnectKey struct{}
@@ -408,8 +442,8 @@ func (s *syncer) logPass(ctx context.Context, sum Summary) {
 		args = append(args, "rate", fmt.Sprintf("%.1fMiB/s", float64(sum.Bytes)/(1<<20)/sum.Elapsed.Seconds()))
 	}
 	// transfer_rate is bytes over the time files downloaded, Transfer, so a
-	// long listing does not hide a slow link; it includes the time stalls
-	// and reconnects took.
+	// long listing does not hide a slow link; it includes the time a lost
+	// connection took to be noticed, but not the time reconnecting took.
 	if sum.Bytes > 0 && sum.Transfer > 0 {
 		args = append(args, "transfer", sum.Transfer.Round(time.Millisecond),
 			"transfer_rate", fmt.Sprintf("%.1fMiB/s", float64(sum.Bytes)/(1<<20)/sum.Transfer.Seconds()))

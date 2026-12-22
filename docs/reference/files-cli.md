@@ -419,12 +419,21 @@ nothing for 30 seconds, or the device ended the session or disconnected the
 share, the pass logs `connection lost; reconnecting`, connects again as it
 first did, and goes on. The files in progress start again from their
 beginning over the new connection; one whose second attempt is cut off too
-fails. Files already done stay done. If the new connection fails, or the
-connection is lost three times with no file copied in between, the pass
-fails with that error; the files it was to copy that neither finished nor
-failed are counted as `unfinished` in the `pass failed` line. The next pass
-tries both again. A file's own failure, such as one not found or not allowed,
-never reconnects.
+fails. Files already done stay done.
+
+If it can't connect again, the pass keeps trying, with no time limit, until it
+can or is stopped. The waits between tries grow from 1 second to 30, and a try
+that hangs is given up after 3 minutes. The first failed try is logged as
+`reconnect failed; trying again`, then one about every 5 minutes, and
+`reconnected` once a try works. The pass keeps the
+[folder lock](selection-and-history.md#the-folder-lock) the whole time.
+
+The pass fails if the device answers and refuses the sign-in or access to the
+share, or if the connection is lost three times with no file copied in
+between; a try that fails doesn't count as a loss. The files it was to copy
+that neither finished nor failed are counted as `unfinished` in the
+`pass failed` line, and the next pass tries them again. A file's own failure,
+such as one not found or not allowed, never reconnects.
 
 A pass after the first that finds the [folder lock](selection-and-history.md#the-folder-lock) held
 by another sync or a delete is skipped: it logs `pass skipped` with
@@ -569,9 +578,11 @@ time=2026-11-02T03:00:00.000Z level=ERROR msg="pass failed" source=copy op=pass 
 | INFO | `file adopted` | `path`, `size` | A file already in the destination was hashed and recorded. |
 | WARN | `file failed` | `path`, `reason` | A file failed this pass; it is tried again next pass. |
 | WARN | `connection lost; reconnecting` | `path`, `bytes`, `size`, `reconnect`, `error` | The connection was lost while `path` was being copied, `bytes` of its `size` in; the pass connects again. `reconnect` counts the reconnects this pass. See [a failed pass](#a-failed-pass). |
+| WARN | `reconnect failed; trying again` | `reconnect`, `tries`, `elapsed`, `wait`, `error` | A try to replace the lost connection failed with `error`; the pass tries again after `wait`. `tries` counts the tries since the connection was lost, `elapsed` ago. Logged for the first, then at most every 5 minutes. |
+| INFO | `reconnected` | `reconnect`, `tries`, `elapsed` | The connection is back after at least one failed try: `tries` tries, the one that worked included, in `elapsed`. A reconnect that works at once has no line. |
 | INFO | `skipped` | `path`, `exclude` | The file or folder matches the pattern `exclude`, the first one that matched, and is left out, by a pass or by `find`. Logged as the listing reaches it. A folder has one line; what is in it is not listed. See [selection](#selection). |
 | INFO | `pass done` | see below | A pass finished. |
-| ERROR | `pass failed` | `source`, `op`, `phase`, `reason`, see below, including `unfinished`, and `error` | The connection or a listing failed, or a lost connection could not be replaced. |
+| ERROR | `pass failed` | `source`, `op`, `phase`, `reason`, see below, including `unfinished`, and `error` | The connection or a listing failed, the device refused to replace a lost connection, or the connection was lost three times with no file copied in between. |
 | WARN | `pass failed` | `reason=destination_missing`, `dest` | `--dest` was removed while sync runs; see [a failed pass](#a-failed-pass). |
 | WARN | `pass skipped` | `reason=folder_busy`, `dest`, `error` | Another sync or a delete holds the [folder lock](selection-and-history.md#the-folder-lock) at a pass after the first. |
 | WARN | `reserved name` | `path`, the first such entry; `entries`, how many; `reason` | Top-level share entries named `.seestar-wormhole.lock` were left out; see [destination layout](#destination-layout). |
@@ -619,10 +630,10 @@ WARN record listed above, without summary counts.
 | `bytes` | Bytes downloaded: the sizes of the copied and replaced files. |
 | `elapsed` | The pass's duration, as a Go duration such as `3.502s` or `2m5.1s`. |
 | `rate` | `bytes` over `elapsed`, in MiB/s, such as `8.7MiB/s`. Left out when nothing was downloaded. |
-| `transfer` | The time files were downloading, from the first download's start to the last one's end, failed ones included: `elapsed` without connecting, listing, or adopting before or after the downloads, but with any stalls and reconnects. Left out when nothing was downloaded. |
+| `transfer` | The time files were downloading, from the first download's start to the last one's end, failed ones included: `elapsed` without connecting, listing, or adopting before or after the downloads, and without the time from noticing a lost connection to having a new one. The wait before a stalled connection is noticed, up to 30 seconds, is counted. Left out when nothing was downloaded. |
 | `transfer_rate` | `bytes` over `transfer`, in MiB/s. Left out when nothing was downloaded. A `transfer_rate` far below the usual with `stalls` above 0 is a link that stalled. |
 | `stalls` | Times the connection was [lost](#a-failed-pass) while files downloaded, each counted once however many files it cut off. |
-| `reconnects` | Lost connections replaced by a new one. One less than `stalls` when the pass ended on a loss it could not replace. |
+| `reconnects` | Lost connections replaced by a new one. One less than `stalls` when the pass ended, or was stopped, before a loss was replaced. |
 
 Files that are done are not counted. A usage error is a single line naming the
 flag, the value it refused and the rule it broke, and the help command to run. It is a text line

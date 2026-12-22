@@ -126,7 +126,7 @@ type controller struct {
 	stopping bool
 	quitting bool
 	bound    Target // the loop's target, which a pass follows
-	pass     bool   // a pass has dialed, or is dialing, and is not done
+	pass     bool   // a pass has dialed, or is dialing, and is not done or waiting to dial again
 	ended    error  // why the loop ended itself, if it did
 	// checkNow is the loop's Check now, which holds one press: each
 	// start makes its own, so a press never outlives its loop.
@@ -380,7 +380,7 @@ func (c *controller) on() bool {
 }
 
 // passing reports whether a pass has dialed, or is dialing, and is not
-// done: a change of target must wait for it.
+// done or waiting to dial again: a change of target must wait for it.
 func (c *controller) passing() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -390,14 +390,16 @@ func (c *controller) passing() bool {
 // dialPass opens a pass's session, which starts the pass, at the target's
 // endpoint now. A session that replaces one the pass lost while it copies
 // ([engine.Reconnecting]) changes only the contact, and the pass goes on
-// showing its copying.
+// showing its copying. While such a dial fails and is tried again, the
+// contact stays "connecting", and between the tries a change of target is
+// let through: Connect may be what brings the telescope back.
 //
 // Locks are taken in this order: admit, then c.mu, as everywhere in the
 // server. admit is released before the target is asked and the session
 // dialed, and nothing that ends a pass takes it.
 func (c *controller) dialPass(ctx context.Context, endpoint string) (remote.Session, error) {
 	again := engine.Reconnecting(ctx)
-	if c.admit != nil && !again {
+	if c.admit != nil {
 		if c.admitting != nil {
 			c.admitting()
 		}
@@ -405,9 +407,10 @@ func (c *controller) dialPass(ctx context.Context, endpoint string) (remote.Sess
 	}
 	c.mu.Lock()
 	st := &c.st
-	// From here a change of target is refused until the pass is done. A
-	// change admitted before this has committed, as admit was held until
-	// it had, so the target followed below is the one the session reaches.
+	// From here a change of target is refused until the pass is done, or
+	// waits to dial again. A change admitted before this has committed, as
+	// admit was held until it had, so the target followed below is the one
+	// the session reaches.
 	c.pass = true
 	if ctx.Err() == nil {
 		if !again {
@@ -417,7 +420,7 @@ func (c *controller) dialPass(ctx context.Context, endpoint string) (remote.Sess
 		st.contact = "connecting"
 	}
 	c.mu.Unlock()
-	if c.admit != nil && !again {
+	if c.admit != nil {
 		c.admit.Unlock()
 	}
 	t, err := c.follow(endpoint)
@@ -441,9 +444,14 @@ func (c *controller) dialPass(ctx context.Context, endpoint string) (remote.Sess
 	}
 	switch {
 	case err != nil:
-		st.unreachable, st.reachErr, st.contact = true, err, "err"
+		st.unreachable, st.reachErr = true, err
+		if again {
+			c.pass = false
+		} else {
+			st.contact = "err"
+		}
 	case again:
-		st.contact = "ok"
+		st.unreachable, st.reachErr, st.contact = false, nil, "ok"
 	default:
 		st.state, st.contact = stListing, "ok"
 	}
@@ -548,7 +556,7 @@ func (c *controller) hooks(ctx context.Context) engine.Hooks {
 			case errors.Is(sum.Err, state.ErrFolderLocked):
 				st.state = stListFail
 			case sum.Err != nil && st.unreachable:
-				st.state = stUnreachable
+				st.state, st.contact = stUnreachable, "err"
 			case errors.Is(sum.Err, copier.ErrLost):
 				// The telescope kept dropping the connection mid-copy.
 				st.state, st.reachErr = stUnreachable, sum.Err

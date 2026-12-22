@@ -118,9 +118,10 @@ names another.
   again next time.
 - **A lost connection reconnects.** If the connection to the telescope
   drops or stalls mid-check, copying connects again and goes on, starting
-  the file it was on again from its beginning. If it can't connect, or the
-  connection drops three times with no file copied in between, the check
-  ends, and the next check tries again.
+  the file it was on again from its beginning. If it can't connect, it keeps
+  trying until it can or you stop copying. If the telescope refuses the
+  sign-in, or the connection drops three times with no file copied in
+  between, the check ends, and the next check tries again.
 - **Some names fail.** A name Windows can't store fails on Windows, and two
   names that differ only in upper and lower case fail everywhere. They are
   never renamed. See [names that fail](reference/files-cli.md#names-that-fail).

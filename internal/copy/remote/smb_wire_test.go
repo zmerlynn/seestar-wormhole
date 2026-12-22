@@ -33,7 +33,6 @@ import (
 
 // NTSTATUS codes the peer answers with ([MS-ERREF] 2.3.1).
 const (
-	statusAccessDenied       = 0xC0000022
 	statusObjectNameNotFound = 0xC0000034
 	statusEndOfFile          = 0xC0000011
 	statusBadNetworkName     = 0xC00000CC
@@ -526,6 +525,43 @@ func TestReachStopsAtTheSession(t *testing.T) {
 		if err := Reach(t.Context(), endpoint); err == nil || !strings.Contains(err.Error(), "is not host:port") {
 			t.Errorf("Reach(%q) = %v, want a refusal before dialing", endpoint, err)
 		}
+	}
+}
+
+// What Dial returns when the server refuses the session or access to the
+// share is Refused; a missing share, as while a telescope starts, and a
+// dropped connection are not.
+func TestDialRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		p       *peer
+		drop    bool
+		refused bool
+	}{
+		{"sign-in", &peer{setup: statusLogonFailure}, false, true},
+		{"session access", &peer{setup: statusAccessDenied}, false, true},
+		{"share access", &peer{tree: statusAccessDenied}, false, true},
+		{"no share", &peer{tree: statusBadNetworkName}, false, false},
+		{"dropped", &peer{hold: []wire.Command{wire.SMB2_SESSION_SETUP}}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := startPeer(t, tc.p)
+			defer p.stop()
+			if tc.drop {
+				go func() {
+					<-p.held
+					_ = p.conn.Close()
+				}()
+			}
+			s, err := p.dial(t.Context())
+			if err == nil {
+				s.Close()
+				t.Fatal("Dial succeeded")
+			}
+			if got := Refused(err); got != tc.refused {
+				t.Errorf("Refused(%v): got %v, want %v", err, got, tc.refused)
+			}
+		})
 	}
 }
 
