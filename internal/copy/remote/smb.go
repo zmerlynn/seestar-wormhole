@@ -227,10 +227,7 @@ func (c *connTransport) Dial(ctx context.Context, _ string) (smb2.Transport, err
 	c.conns = append(c.conns, sc)
 	c.mu.Unlock()
 	c.silence.opened(sc)
-	if tc, ok := nc.(*net.TCPConn); ok {
-		return smb2.NewTransport(tcpSessionConn{tc, sc}), nil
-	}
-	return smb2.NewTransport(sc), nil
+	return smb2.NewTransport(sc.stream()), nil
 }
 
 // close closes every stream Dial handed out.

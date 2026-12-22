@@ -98,12 +98,9 @@ type peer struct {
 	send func(conn net.Conn, frame []byte) error
 }
 
-// startPeer serves p over a pipe, or over p.conn if the test set it.
 func startPeer(t *testing.T, p *peer) *peer {
 	p.t = t
-	if p.conn == nil {
-		p.client, p.conn = net.Pipe()
-	}
+	p.client, p.conn = net.Pipe()
 	p.held = make(chan struct{})
 	p.done = make(chan struct{})
 	go p.serve()
@@ -361,7 +358,7 @@ func (folderTag) Encode(b []byte) {
 }
 
 // await returns what done delivers, failing the test if that takes longer
-// than within. Time is the bubble's, so the bound costs nothing.
+// than within. In a synctest bubble the bound costs nothing.
 func await(t *testing.T, done <-chan error, within time.Duration, what string) error {
 	t.Helper()
 	select {

@@ -1,17 +1,15 @@
 package remote
 
 import (
-	"bytes"
-	"context"
-	"encoding/binary"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
-	"os"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hirochachacha/go-smb2/v2/x/protocol"
 )
 
 // TestDialErrorsNameTheEndpoint checks that a failed dial names the
@@ -31,144 +29,109 @@ func TestDialErrorsNameTheEndpoint(t *testing.T) {
 	}
 }
 
-// tcpPeer starts p behind a loopback listener and opens a session with it
-// as Dial does. wrap, if not nil, wraps the peer's end. raw is the
-// client's end.
-func tcpPeer(t *testing.T, p *peer, wrap func(net.Conn) net.Conn) (s *SMB, raw *net.TCPConn) {
+// tcpSession is a session's stream over a loopback TCP connection, as
+// go-smb2 gets it, and the peer's end.
+func tcpSession(t *testing.T) (client tcpSessionConn, peer net.Conn) {
 	t.Helper()
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	d := newDialer()
-	d.Credentials = testCredentials{}
-	conn := func(ctx context.Context) (net.Conn, error) {
-		nc, err := tcp(l.Addr().String())(ctx)
-		if err != nil {
-			return nil, err
-		}
-		raw = nc.(*net.TCPConn)
-		p.conn, err = l.Accept()
-		if err != nil {
-			return nil, err
-		}
-		if wrap != nil {
-			p.conn = wrap(p.conn)
-		}
-		startPeer(t, p)
-		t.Cleanup(p.stop)
-		return nc, nil
-	}
-	s, err = dial(t.Context(), l.Addr().String(), conn, d, nil)
+	nc, err := tcp(l.Addr().String())(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, raw
+	t.Cleanup(func() { nc.Close() })
+	peer, err = l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { peer.Close() })
+	sc := &sessionConn{Conn: nc, silence: &silence{log: slog.New(slog.DiscardHandler)}}
+	client, ok := sc.stream().(tcpSessionConn)
+	if !ok {
+		t.Fatalf("go-smb2 gets a %T for a TCP connection, want a tcpSessionConn", sc.stream())
+	}
+	return client, peer
 }
 
-// frameReader reads from Conn as much as has arrived, and notes whether
-// that is ever anything but one whole frame.
-type frameReader struct {
-	net.Conn
-	t    *testing.T
-	left []byte
+// writeCounter counts the calls of Write.
+type writeCounter struct {
+	tcpSessionConn
+	writes int
 }
 
-func (c *frameReader) Read(p []byte) (int, error) {
-	if len(c.left) == 0 {
-		buf := make([]byte, 1<<16)
-		n, err := c.Conn.Read(buf)
-		if err != nil {
-			return 0, err
-		}
-		c.left = buf[:n]
-		if n < 4 || int(binary.BigEndian.Uint32(c.left)) != n-4 {
-			c.t.Errorf("read %d bytes starting % x, want one whole request", n, c.left[:min(n, 4)])
-		}
+func (c *writeCounter) Write(p []byte) (int, error) {
+	c.writes++
+	return c.tcpSessionConn.Write(p)
+}
+
+// Over TCP, net sends a request's length prefix and body as one batch: it
+// calls Write for each only if the connection cannot take a batch.
+func TestTCPRequestIsOneBatch(t *testing.T) {
+	client, peer := tcpSession(t)
+	c := &writeCounter{tcpSessionConn: client}
+	request := net.Buffers{[]byte("\x00\x00\x00\x04"), []byte("body")}
+	if n, err := request.WriteTo(c); n != 8 || err != nil {
+		t.Fatalf("WriteTo: got %d, %v", n, err)
 	}
-	n := copy(p, c.left)
-	c.left = c.left[n:]
-	return n, nil
-}
-
-// Over TCP each request, its length prefix included, leaves in one write.
-// Each waits for the reply to the one before, so the peer reads it alone.
-func TestTCPRequestIsOneWrite(t *testing.T) {
-	p := &peer{file: "a.fit", data: []byte("hello")}
-	s, _ := tcpPeer(t, p, func(c net.Conn) net.Conn { return &frameReader{Conn: c, t: t} })
-	defer s.Close()
-	for range 20 {
-		f, err := s.Open(t.Context(), "a.fit")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := f.Close(); err != nil {
-			t.Fatal(err)
-		}
+	if c.writes != 0 {
+		t.Errorf("net called Write %d times, want one batch", c.writes)
+	}
+	got := make([]byte, 8)
+	if _, err := io.ReadFull(peer, got); err != nil || string(got) != "\x00\x00\x00\x04body" {
+		t.Errorf("the peer got %q, %v", got, err)
 	}
 }
 
-// blockedInWritev reports whether a goroutine waits for room to send in a
-// batched write.
-func blockedInWritev() bool {
-	stacks := make([]byte, 1<<20)
-	stacks = stacks[:runtime.Stack(stacks, true)]
-	for g := range bytes.SplitSeq(stacks, []byte("\n\n")) {
-		if bytes.Contains(g, []byte("(*FD).Writev(")) && bytes.Contains(g, []byte(".waitWrite(")) {
-			return true
-		}
+// A stream that is not TCP goes to go-smb2 as the plain sessionConn.
+func TestOtherStreamIsPlain(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	sc := &sessionConn{Conn: a}
+	if got := sc.stream(); got != net.Conn(sc) {
+		t.Errorf("got a %T, want the sessionConn", got)
 	}
-	return false
 }
 
-// A request blocked in its write over TCP, which bypasses sessionConn's
-// Write, ends with the session lost once the connection is silent.
-func TestSilenceEndsBlockedTCPWrite(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("fills the socket's buffers, which other systems size differently")
-	}
-	p := &peer{file: "a.fit", data: []byte("hello")}
-	s, raw := tcpPeer(t, p, nil)
-	defer s.Close()
-	// The peer stops at its next reply, and reads nothing more.
-	quit, stuck := make(chan struct{}), make(chan struct{})
-	defer close(quit)
-	p.sendNow(func(net.Conn, []byte) error { close(stuck); <-quit; return io.EOF })
-	open := func() <-chan error {
-		done := make(chan error, 1)
-		go func() { _, err := s.Open(t.Context(), "a.fit"); done <- err }()
-		return done
-	}
-	first := open()
-	<-stuck
-	// Fill the buffers: a write that times out may have sent part, and the
-	// peer's side may yet take more.
-	for full := 0; full < 2; {
-		_ = raw.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
-		n, err := raw.Write(make([]byte, 1<<16))
-		if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
-			t.Fatal(err)
+// A batched write over TCP bypasses sessionConn's Write. Silence ends one
+// all the same, with an error that counts as a lost session.
+func TestSilenceEndsBatchedWrite(t *testing.T) {
+	client, peer := tcpSession(t)
+	quiet := client.session.silence
+	quiet.start()
+	defer quiet.stop()
+	quiet.opened(client.session)
+	sent := make(chan error, 1)
+	go func() {
+		// The peer reads one byte, so a write stops partway once the
+		// system's buffers are full. Only an error ends the loop, however
+		// much they hold.
+		body := make([]byte, 64<<20)
+		for {
+			b := net.Buffers{[]byte("\x00\x00\x00\x00"), body}
+			if _, err := b.WriteTo(client); err != nil {
+				sent <- err
+				return
+			}
 		}
-		if full++; n > 0 {
-			full = 0
-		}
-	}
-	second := open()
-	for deadline := time.Now().Add(10 * time.Second); !blockedInWritev(); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("no request blocked in a batched write")
-		}
+	}()
+	if _, err := io.ReadFull(peer, make([]byte, 1)); err != nil {
+		t.Fatal(err)
 	}
 	// Pretend the 30 seconds have passed.
-	s.silence.mu.Lock()
-	s.silence.last = s.silence.last.Add(-silenceLimit)
-	s.silence.mu.Unlock()
-	s.silence.expire()
-	for name, done := range map[string]<-chan error{"the waiting call": first, "the blocked call": second} {
-		err := await(t, done, 10*time.Second, name)
-		if !Lost(err) {
-			t.Errorf("%s: got %v, want a lost session", name, err)
-		}
+	quiet.mu.Lock()
+	quiet.last = quiet.last.Add(-silenceLimit)
+	quiet.mu.Unlock()
+	quiet.expire()
+	err := await(t, sent, 10*time.Second, "the write")
+	if !errors.Is(err, net.ErrClosed) {
+		t.Errorf("got %v, want the error of a closed connection", err)
+	}
+	// go-smb2 reports a failed send this way.
+	if !Lost(&protocol.TransportError{Err: err}) {
+		t.Errorf("%v does not count as a lost session", err)
 	}
 }

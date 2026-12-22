@@ -187,6 +187,14 @@ func (c *sessionConn) Close() error {
 	return c.err
 }
 
+// stream is c as go-smb2 is to use it.
+func (c *sessionConn) stream() net.Conn {
+	if tc, ok := c.Conn.(*net.TCPConn); ok {
+		return tcpSessionConn{tc, c}
+	}
+	return c
+}
+
 // tcpSessionConn is a sessionConn over TCP. Embedding the [net.TCPConn]
 // promotes the unexported method [net.Buffers] needs to send a request's
 // length prefix and body in one write. Such a write bypasses Write, so one
