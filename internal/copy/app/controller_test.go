@@ -13,11 +13,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/fstest"
 	"testing/synctest"
 	"time"
+
+	"github.com/hirochachacha/go-smb2/v2/x/protocol"
 
 	"github.com/zmerlynn/seestar-wormhole/internal/copy/copier"
 	"github.com/zmerlynn/seestar-wormhole/internal/copy/engine"
@@ -392,6 +395,125 @@ func TestChangeAfterCopyOnce(t *testing.T) {
 			if c.st.state != tc.state || c.st.outcome != tc.outcome || c.st.contact != "err" {
 				t.Errorf("after the change: state %q, outcome %q, contact %q", c.st.state, c.st.outcome, c.st.contact)
 			}
+		})
+	}
+}
+
+// During an outage mid-copy the page goes on showing the copy, with the
+// contact connecting, however many tries fail; Stop ends it, and a try that
+// works ends in a finished check.
+func TestCopyDuringOutage(t *testing.T) {
+	for _, stop := range []bool{true, false} {
+		t.Run(fmt.Sprintf("stop=%v", stop), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old := time.Now().Add(-time.Hour) // the bubble's clock starts in 2000
+				e := newCopyEnv(t, fstest.MapFS{"MyWorks/a.jpg": {Data: []byte("abc"), ModTime: old}})
+				e.faults = map[string]remote.Fault{"MyWorks/a.jpg": {After: 1, ReadErr: &protocol.TransportError{Err: io.EOF}}}
+				connected := e.c.dial
+				var back atomic.Bool
+				e.c.dial = func(ctx context.Context, to Target) (remote.Session, error) {
+					if engine.Reconnecting(ctx) {
+						if !back.Load() {
+							return nil, errors.New("connection refused")
+						}
+						e.mu.Lock()
+						e.faults = nil
+						e.mu.Unlock()
+					}
+					return connected(ctx, to)
+				}
+				if err := e.c.start(e.set, Target{Endpoint: e.set.Address}); err != nil {
+					t.Fatal(err)
+				}
+				for range 60 {
+					time.Sleep(time.Minute)
+					synctest.Wait()
+					if v := e.c.view(time.Now()); v.State != stCopying || v.Contact != "connecting" || !v.On {
+						t.Fatalf("during the outage: %+v", v)
+					}
+				}
+				if stop {
+					e.c.stop()
+					synctest.Wait()
+					if v := e.c.view(time.Now()); v.State != stStopped || v.On {
+						t.Errorf("after Stop: %+v", v)
+					}
+					return
+				}
+				back.Store(true)
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if v := e.c.view(time.Now()); v.State != stUpToDate || v.Contact != "ok" {
+					t.Errorf("after the outage: %+v", v)
+				}
+			})
+		})
+	}
+}
+
+// A redial cut off for taking too long leaves the pass waiting like any
+// other that failed: Connect is refused while it dials, and accepted
+// while it waits to try again. A session it made too late changes nothing.
+func TestConnectAfterRedialTimeout(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("late=%v", late), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				files := fstest.MapFS{"MyWorks/a.jpg": {Data: []byte("abc"), ModTime: time.Now().Add(-time.Hour)}}
+				redials := 0
+				set := DefaultSettings()
+				set.Address, set.Folder, set.FilesAtOnce = "192.0.2.10:445", filepath.Join(t.TempDir(), "Seestar"), 1
+				m := NewMount(t.Context(), MountOptions{
+					Addr: testAddr, StateDir: t.TempDir(), Log: slog.New(slog.DiscardHandler),
+					Target: func() (Target, error) { return Target{Endpoint: set.Address}, nil },
+					Dial: func(ctx context.Context, _ Target) (remote.Session, error) {
+						f := remote.NewFake(files)
+						if !engine.Reconnecting(ctx) {
+							f.Faults = map[string]remote.Fault{"MyWorks/a.jpg": {After: 1, ReadErr: &protocol.TransportError{Err: io.EOF}}}
+							return f, nil
+						}
+						if redials++; redials > 1 {
+							return f, nil
+						}
+						<-ctx.Done()
+						if late {
+							return f, nil
+						}
+						return nil, ctx.Err()
+					},
+				})
+				defer m.Quit()
+				change := func() error {
+					return m.Change(func() bool { return false }, func() error { return nil })
+				}
+				if err := m.s.copy.start(set, Target{Endpoint: set.Address}); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(2 * time.Minute)
+				synctest.Wait()
+				if err := change(); !errors.Is(err, ErrBusy) {
+					t.Errorf("Connect during the redial: %v, want busy", err)
+				}
+				// The redial began within a second or so; it ends after 3m,
+				// and the wait after it is at least half a second.
+				for m.s.copy.passing() {
+					time.Sleep(100 * time.Millisecond)
+					synctest.Wait()
+					if redials > 1 {
+						t.Fatal("the pass dialed again without a wait that lets Connect through")
+					}
+				}
+				if err := change(); err != nil {
+					t.Errorf("Connect while the pass waits: %v", err)
+				}
+				if v := m.s.copy.view(time.Now()); v.State != stCopying || v.Contact != "connecting" || !v.On {
+					t.Errorf("while the pass waits: %+v", v)
+				}
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if v := m.s.copy.view(time.Now()); v.State != stUpToDate || v.Contact != "ok" {
+					t.Errorf("after the next try: %+v", v)
+				}
+			})
 		})
 	}
 }

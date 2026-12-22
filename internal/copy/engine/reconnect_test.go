@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/fstest"
@@ -31,6 +33,9 @@ import (
 // readTimeout is the error go-smb2 gives every call once a packet read
 // on its connection times out, as on the slow link of 12-09.
 var readTimeout = &protocol.TransportError{Err: &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}}
+
+// refused is a server's refusal of the guest sign-in.
+var refused = &net.OpError{Op: "dial", Net: "tcp", Err: &protocol.ResponseError{Code: 0xC000006D}} // STATUS_LOGON_FAILURE
 
 // fiveFiles are a pass's files, each four bytes.
 func fiveFiles() fstest.MapFS {
@@ -200,42 +205,351 @@ func TestReconnectOnceForAllWorkers(t *testing.T) {
 	checkCopied(t, o, files, "MyWorks/a.fit", "MyWorks/b.fit", "MyWorks/c.fit", "MyWorks/d.fit", "MyWorks/e.fit")
 }
 
-// A session lost when it cannot be dialed again ends the pass with that
-// error; the files copied before stay copied, and the file cut off is
-// neither in place nor left as a temporary file.
-func TestReconnectDialFails(t *testing.T) {
+// A redial the server refuses, though the pass's first sign-in worked, is
+// logged and tried again like any other, and the pass copies everything
+// once a later try works.
+func TestReconnectRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := bubbleFiles()
+		d := &dials{
+			files:  files,
+			faults: first(map[string]remote.Fault{"MyWorks/c.fit": {After: 3, ReadErr: readTimeout}}),
+			dialErr: func(n int) error {
+				if n == 2 || n == 3 {
+					return refused
+				}
+				return nil
+			},
+		}
+		o := syncOptions(t, files, nil)
+		o.Dial, o.Workers = d.dial, 1
+		var sum Summary
+		o.Hooks.PassDone = func(s Summary) { sum = s }
+		log, logs := logBuffer()
+		if err := RunSync(t.Context(), o, log); err != nil {
+			t.Fatalf("RunSync: %v", err)
+		}
+		if n := d.count(); n != 4 {
+			t.Errorf("got %d dials, want 4", n)
+		}
+		if sum.Copied != 5 || len(sum.Failed) != 0 || sum.Err != nil || sum.Stalls != 1 || sum.Reconnects != 1 {
+			t.Errorf("summary: got %+v, want 5 copied over 1 stall and 1 reconnect", sum)
+		}
+		out := logs()
+		for _, want := range []string{
+			` msg="reconnect failed; trying again" reconnect=1 tries=1 elapsed=0s wait=1s error=` + strconv.Quote("reconnect to device:445: "+refused.Error()) + "\n",
+			` msg=reconnected reconnect=1 tries=3 elapsed=3s` + "\n",
+		} {
+			if strings.Count(out, want) != 1 {
+				t.Errorf("log: want one line\n%s\ngot\n%s", want, out)
+			}
+		}
+		checkCopied(t, o, files, "MyWorks/a.fit", "MyWorks/b.fit", "MyWorks/c.fit", "MyWorks/d.fit", "MyWorks/e.fit")
+	})
+}
+
+// bubbleFiles are fiveFiles for a synctest bubble, whose clock starts in
+// 2000, before oldMTime.
+func bubbleFiles() fstest.MapFS {
+	files := fiveFiles()
+	for _, f := range files {
+		f.ModTime = time.Now().Add(-time.Hour)
+	}
+	return files
+}
+
+// outageDial is a Dial whose session loses c.fit once, after which dials
+// fail with EOF, as the proxy's do while its own session is down, until
+// back says otherwise. It keeps each redial's time since the first dial,
+// and counts the sessions not closed.
+type outageDial struct {
+	dials
+	back  func(redial int, since time.Duration) bool
+	start time.Time
+	at    []time.Duration
+	open  int
+}
+
+func newOutage(files fstest.MapFS, back func(int, time.Duration) bool) *outageDial {
+	return &outageDial{back: back, start: time.Now(), dials: dials{files: files,
+		faults: first(map[string]remote.Fault{"MyWorks/c.fit": {After: 2, ReadErr: readTimeout}})}}
+}
+
+func (o *outageDial) dial(ctx context.Context, endpoint string) (remote.Session, error) {
+	if o.count() > 0 {
+		o.at = append(o.at, time.Since(o.start))
+		if !o.back(len(o.at), time.Since(o.start)) {
+			o.mu.Lock()
+			o.again = append(o.again, Reconnecting(ctx))
+			o.mu.Unlock()
+			return nil, &protocol.TransportError{Err: io.EOF}
+		}
+	}
+	s, err := o.dials.dial(ctx, endpoint)
+	if err == nil {
+		o.open++
+		s = remote.OnClose(s, func() { o.open-- })
+	}
+	return s, err
+}
+
+// A redial that fails is tried again, after waits that double, until one
+// works; the pass then copies everything. The outage is logged at its first
+// failed try and at its end, and is in elapsed but not in transfer.
+func TestReconnectRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := bubbleFiles()
+		d := newOutage(files, func(n int, _ time.Duration) bool { return n == 8 })
+		o := syncOptions(t, files, nil)
+		o.Workers = 1
+		o.Dial = func(ctx context.Context, endpoint string) (remote.Session, error) {
+			s, err := d.dial(ctx, endpoint)
+			if err != nil {
+				return nil, err
+			}
+			return slowOpen{s}, nil
+		}
+		var sum Summary
+		o.Hooks.PassDone = func(s Summary) { sum = s }
+		log, logs := logBuffer()
+		if err := RunSync(t.Context(), o, log); err != nil {
+			t.Fatalf("RunSync: %v", err)
+		}
+		// Three opens of a second each come before the loss.
+		if got, want := fmt.Sprint(d.at), "[3s 4s 6s 10s 18s 34s 1m4s 1m34s]"; got != want {
+			t.Errorf("redials at %s, want %s", got, want)
+		}
+		if sum.Copied != 5 || len(sum.Failed) != 0 || sum.Err != nil || sum.Stalls != 1 || sum.Reconnects != 1 {
+			t.Errorf("summary: got %+v, want 5 copied over 1 stall and 1 reconnect", sum)
+		}
+		if sum.Transfer != 6*time.Second || sum.Elapsed != 97*time.Second {
+			t.Errorf("transfer %v and elapsed %v, want 6s and 1m37s", sum.Transfer, sum.Elapsed)
+		}
+		checkCopied(t, o, files, "MyWorks/a.fit", "MyWorks/b.fit", "MyWorks/c.fit", "MyWorks/d.fit", "MyWorks/e.fit")
+		out := logs()
+		for _, want := range []string{
+			`level=WARN msg="reconnect failed; trying again" reconnect=1 tries=1 elapsed=0s wait=1s error="reconnect to device:445: connection error: EOF"` + "\n",
+			`level=INFO msg=reconnected reconnect=1 tries=8 elapsed=1m31s` + "\n",
+			`msg="connection lost; reconnecting"`,
+		} {
+			if strings.Count(out, want) != 1 {
+				t.Errorf("log: want one line\n%s\ngot\n%s", want, out)
+			}
+		}
+		if n := strings.Count(out, "reconnect failed"); n != 1 {
+			t.Errorf("got %d failed reconnect lines, want 1", n)
+		}
+		if d.open != 0 {
+			t.Errorf("%d sessions left open", d.open)
+		}
+	})
+}
+
+// An outage of hours ends in success, with a try at least every 30
+// seconds and a line about every 5 minutes.
+func TestReconnectAfterHours(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := bubbleFiles()
+		d := newOutage(files, func(_ int, since time.Duration) bool { return since >= 10*time.Hour })
+		o := syncOptions(t, files, nil)
+		o.Dial, o.Workers = d.dial, 1
+		log, logs := logBuffer()
+		if err := RunSync(t.Context(), o, log); err != nil {
+			t.Fatalf("RunSync: %v", err)
+		}
+		for i := 1; i < len(d.at); i++ {
+			if gap := d.at[i] - d.at[i-1]; gap < time.Second || gap > 30*time.Second {
+				t.Fatalf("waited %v after try %d, want 1s to 30s", gap, i)
+			}
+		}
+		// One at the start, and at most one in each of 120 spans of 5 minutes.
+		if n := strings.Count(logs(), "reconnect failed; trying again"); n < 100 || n > 121 {
+			t.Errorf("got %d failed reconnect lines in 10 hours, want about 120", n)
+		}
+		if n := strings.Count(logs(), "msg=reconnected "); n != 1 {
+			t.Errorf("got %d reconnected lines, want 1", n)
+		}
+		checkCopied(t, o, files, "MyWorks/a.fit", "MyWorks/b.fit", "MyWorks/c.fit", "MyWorks/d.fit", "MyWorks/e.fit")
+	})
+}
+
+// A redial that hangs is given up after redialLimit and tried again.
+func TestReconnectHangingDial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := bubbleFiles()
+		d := newOutage(files, func(int, time.Duration) bool { return true })
+		o := syncOptions(t, files, nil)
+		o.Workers = 1
+		var hung atomic.Int32
+		o.Dial = func(ctx context.Context, endpoint string) (remote.Session, error) {
+			if Reconnecting(ctx) && hung.Add(1) == 1 {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return d.dial(ctx, endpoint)
+		}
+		log, logs := logBuffer()
+		if err := RunSync(t.Context(), o, log); err != nil {
+			t.Fatalf("RunSync: %v", err)
+		}
+		if got, want := fmt.Sprint(d.at), "[3m1s]"; got != want {
+			t.Errorf("redialed at %s, want %s", got, want)
+		}
+		if out := logs(); !strings.Contains(out, ` tries=1 elapsed=3m0s wait=1s error="reconnect to device:445: no connection after 3m0s: context deadline exceeded"`) {
+			t.Errorf("log: want the try given up after 3m, got\n%s", out)
+		}
+		checkCopied(t, o, files, "MyWorks/a.fit", "MyWorks/b.fit", "MyWorks/c.fit", "MyWorks/d.fit", "MyWorks/e.fit")
+	})
+}
+
+// A session dialed again outlives redialLimit, which bounds only the dial.
+func TestReconnectedSessionOutlivesTheLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := bubbleFiles()
+		d := newOutage(files, func(int, time.Duration) bool { return true })
+		o := syncOptions(t, files, nil)
+		o.Workers = 1
+		var dialed context.Context
+		o.Dial = func(ctx context.Context, endpoint string) (remote.Session, error) {
+			dialed = ctx
+			return d.dial(ctx, endpoint)
+		}
+		o.Hooks.Done = func(r copier.Result) {
+			if r.Decision.Path != "MyWorks/c.fit" {
+				return
+			}
+			time.Sleep(2 * redialLimit)
+			if err := dialed.Err(); err != nil {
+				t.Errorf("the new session's context ended while it is in use: %v", err)
+			}
+		}
+		if err := RunSync(t.Context(), o, discard); err != nil {
+			t.Fatalf("RunSync: %v", err)
+		}
+		if dialed.Err() == nil {
+			t.Error("closing the new session left its context open")
+		}
+	})
+}
+
+// A stop while the pass waits to redial, or while a redial hangs, ends it
+// at once as a stop does: no error, the files not done unfinished, no
+// temporary file and no session left open.
+func TestStopWhileReconnecting(t *testing.T) {
+	for name, hang := range map[string]bool{"waiting": false, "dialing": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				files := bubbleFiles()
+				d := newOutage(files, func(int, time.Duration) bool { return false })
+				o := syncOptions(t, files, nil)
+				o.Workers = 1
+				o.Dial = func(ctx context.Context, endpoint string) (remote.Session, error) {
+					if hang && Reconnecting(ctx) {
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					return d.dial(ctx, endpoint)
+				}
+				var sum Summary
+				o.Hooks.PassDone = func(s Summary) { sum = s }
+				log, logs := logBuffer()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				start := time.Now()
+				time.AfterFunc(100*time.Second, cancel)
+				if err := RunSync(ctx, o, log); err != nil {
+					t.Fatalf("RunSync: %v", err)
+				}
+				if took := time.Since(start); took != 100*time.Second {
+					t.Errorf("the pass ended after %v, want at the stop, 1m40s", took)
+				}
+				if sum.Copied != 2 || len(sum.Failed) != 0 || sum.Unfinished != 3 || sum.Err != nil || sum.Stalls != 1 || sum.Reconnects != 0 || sum.Transfer != 0 {
+					t.Errorf("summary: got %+v, want 2 copied, 3 unfinished and no time transferring", sum)
+				}
+				if out := logs(); !strings.Contains(out, `level=INFO msg="pass stopped" copied=2 replaced=0 adopted=0 waiting=0 failed=0 unfinished=3 `) || strings.Contains(out, "level=ERROR") {
+					t.Errorf("log: want a pass stopped line and no error, got\n%s", out)
+				}
+				if d.open != 0 {
+					t.Errorf("%d sessions left open", d.open)
+				}
+				checkCopied(t, o, files, "MyWorks/a.fit", "MyWorks/b.fit")
+			})
+		})
+	}
+}
+
+// Failed redials are not lost sessions: with two before each new session
+// connects, a pass whose every session is lost still ends at the third.
+func TestReconnectLimitCountsOnlySessions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := bubbleFiles()
+		all := map[string]remote.Fault{}
+		for p := range files {
+			all[p] = remote.Fault{After: 1, ReadErr: readTimeout}
+		}
+		d := &dials{
+			files:  files,
+			faults: func(int) map[string]remote.Fault { return all },
+			dialErr: func(n int) error {
+				if n%3 == 1 {
+					return nil
+				}
+				return io.EOF
+			},
+		}
+		o := syncOptions(t, files, nil)
+		o.Dial, o.Workers = d.dial, 1
+		var sum Summary
+		o.Hooks.PassDone = func(s Summary) { sum = s }
+		if err := RunSync(t.Context(), o, discard); !errors.Is(err, copier.ErrLost) || !strings.Contains(err.Error(), "3 times in a row") {
+			t.Fatalf("RunSync: got %v, want copier.ErrLost after 3", err)
+		}
+		if n := d.count(); n != 7 {
+			t.Errorf("got %d dials, want 7", n)
+		}
+		if sum.Stalls != 3 || sum.Reconnects != 2 {
+			t.Errorf("got %d stalls and %d reconnects, want 3 and 2", sum.Stalls, sum.Reconnects)
+		}
+	})
+}
+
+// Several workers wait out one outage and share the session that ends it.
+// It runs in real time, since the workers wait on a mutex, which a synctest
+// bubble doesn't count as idle.
+func TestReconnectRetriesForAllWorkers(t *testing.T) {
 	files := fiveFiles()
 	d := &dials{
-		files:  files,
-		faults: first(map[string]remote.Fault{"MyWorks/c.fit": {After: 3, ReadErr: readTimeout}}),
+		files: files,
+		faults: first(map[string]remote.Fault{
+			"MyWorks/a.fit": {After: 1, Stall: func() {}},
+			"MyWorks/b.fit": {After: 1, Stall: func() {}},
+			"MyWorks/c.fit": {After: 1, ReadErr: readTimeout},
+		}),
 		dialErr: func(n int) error {
-			if n > 1 {
-				return errors.New("no route")
+			if n == 2 {
+				return io.EOF
 			}
 			return nil
 		},
 	}
 	o := syncOptions(t, files, nil)
-	o.Dial, o.Workers = d.dial, 1
+	o.Dial, o.Workers = d.dial, 3
 	var sum Summary
 	o.Hooks.PassDone = func(s Summary) { sum = s }
 	log, logs := logBuffer()
-	err := RunSync(t.Context(), o, log)
-	if want := "reconnect to device:445: no route"; err == nil || err.Error() != want {
-		t.Fatalf("RunSync: got %v, want %q", err, want)
+	if err := RunSync(t.Context(), o, log); err != nil {
+		t.Fatalf("RunSync: %v", err)
 	}
-	if sum.Copied != 2 || len(sum.Failed) != 0 || sum.Err == nil {
-		t.Errorf("summary: got %+v, want 2 copied, none failed and the error", sum)
+	if got := fmt.Sprint(d.again); got != "[false true true]" {
+		t.Errorf("dials, reconnecting or not: got %s, want [false true true]", got)
 	}
-	checkCopied(t, o, files, "MyWorks/a.fit", "MyWorks/b.fit")
-	for _, p := range []string{"MyWorks/c.fit", "MyWorks/d.fit"} {
-		if _, err := os.Lstat(filepath.Join(o.Dest, filepath.FromSlash(p))); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("%s: got %v, want it absent", p, err)
-		}
+	if sum.Copied != 5 || len(sum.Failed) != 0 || sum.Stalls != 1 || sum.Reconnects != 1 {
+		t.Errorf("summary: got %+v, want 5 copied over one reconnect", sum)
 	}
-	if out := logs(); !strings.Contains(out, `level=ERROR msg="pass failed" source=copy op=pass phase=connect reason=operation_failed copied=2 replaced=0 adopted=0 waiting=0 failed=0 unfinished=3 skipped=0 `) {
-		t.Errorf("log: want a pass failed line in phase connect with 2 copied and 3 unfinished, got\n%s", out)
+	if n := strings.Count(logs(), "connection lost"); n != 1 {
+		t.Errorf("got %d lost lines, want 1:\n%s", n, logs())
 	}
+	checkCopied(t, o, files, "MyWorks/a.fit", "MyWorks/b.fit", "MyWorks/c.fit", "MyWorks/d.fit", "MyWorks/e.fit")
 }
 
 // A session lost again and again, with no file copied in between, ends
@@ -389,30 +703,6 @@ func TestPassLineCountsStalls(t *testing.T) {
 			t.Errorf("summary: got %d stalls, %d reconnects and %v transferring, want 1, 1 and 6s", sum.Stalls, sum.Reconnects, sum.Transfer)
 		}
 	})
-}
-
-// A lost session that cannot be replaced is a stall with no reconnect.
-func TestPassLineCountsFailedReconnect(t *testing.T) {
-	files := fiveFiles()
-	d := &dials{
-		files:  files,
-		faults: first(map[string]remote.Fault{"MyWorks/c.fit": {After: 3, ReadErr: readTimeout}}),
-		dialErr: func(n int) error {
-			if n > 1 {
-				return errors.New("no route")
-			}
-			return nil
-		},
-	}
-	o := syncOptions(t, files, nil)
-	o.Dial, o.Workers = d.dial, 1
-	log, logs := logBuffer()
-	if err := RunSync(t.Context(), o, log); err == nil {
-		t.Fatal("RunSync: got no error, want the failed reconnect")
-	}
-	if out := logs(); !strings.Contains(out, ` stalls=1 reconnects=0 error="reconnect to device:445: no route"`) {
-		t.Errorf("log: want stalls=1 reconnects=0 on the pass line, got\n%s", out)
-	}
 }
 
 // stallFirst is a session whose first Open waits until the session is

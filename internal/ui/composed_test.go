@@ -7,6 +7,7 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -275,10 +276,10 @@ func tempFiles(dir string) []string {
 
 // A proxy restart doesn't wait for a pass of copying that holds the
 // history lock: with a download held at a barrier over the composed
-// session, Stop's detach returns; once the barrier opens, the file fails
-// and leaves no temporary file; the pass's next look after a reconnect
-// to the same telescope copies it over the new run; and the history
-// stays locked until copying ends. While the barrier holds the pass, a
+// session, Stop's detach returns; once the barrier opens, the file is cut
+// off and leaves no temporary file; the pass goes on trying to reconnect,
+// and once the proxy runs again for the same telescope, copies it over
+// the new run; and the history stays locked until copying ends. While the barrier holds the pass, a
 // sync with another history folder is refused by the folder lock.
 func TestCombinedRestartLockOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -322,7 +323,12 @@ func TestCombinedRestartLockOrder(t *testing.T) {
 			t.Fatalf("Connect = %d %s", code, body)
 		}
 		<-armed
-		e.settings()
+		// One file at a time: other workers would wait for the reconnect at
+		// a mutex, which stalls the bubble.
+		folder, _ := json.Marshal(e.folder)
+		if code, body := e.post("/copy/api/settings", `{"folder":`+string(folder)+`,"interval":"5","files_at_once":"1","excludes":[],"includes":[],"skip_built_in":true,"start_copying":false}`); code != 200 {
+			t.Fatalf("copy settings = %d %s", code, body)
+		}
 		if code, body := e.post("/copy/api/copy", `{"action":"start"}`); code != 200 {
 			t.Fatalf("start copying = %d %s", code, body)
 		}
@@ -358,9 +364,10 @@ func TestCombinedRestartLockOrder(t *testing.T) {
 			t.Error("the held download's temporary file is gone before the barrier opened")
 		}
 		close(barrier)
-		e.until("the held file to fail", func() bool { state, _ := e.copying(); return state != "copying" })
-		if temps := tempFiles(e.folder); len(temps) != 0 {
-			t.Errorf("temporary files after the failure: %q", temps)
+		e.until("the held file to be cut off", func() bool { return len(tempFiles(e.folder)) == 0 })
+		time.Sleep(time.Minute) // the redials fail meanwhile
+		if state, _ := e.copying(); state != "copying" {
+			t.Errorf("state %q with the proxy stopped, want copying", state)
 		}
 		if got := e.copiedFile("MyWorks/held.fit"); got != "" {
 			t.Errorf("the held file copied %d bytes over a closed run", len(got))
@@ -372,15 +379,14 @@ func TestCombinedRestartLockOrder(t *testing.T) {
 			t.Errorf("history while copying is on: %v", err)
 		}
 
-		// Reattach to the same telescope; the next pass copies the file.
+		// Reattach to the same telescope; the same pass copies the file,
+		// at its next try, which is at most 30 seconds away.
 		if code, body := e.start(testSettings()); code != 200 {
 			t.Fatalf("reconnect = %d %s", code, body)
 		}
 		<-armed
-		e.until("the file over the new run", func() bool {
-			e.post("/copy/api/copy", `{"action":"check"}`)
-			return e.copiedFile("MyWorks/held.fit") == held
-		})
+		time.Sleep(30 * time.Second)
+		e.until("the file over the new run", func() bool { return e.copiedFile("MyWorks/held.fit") == held })
 		if st, err := state.Open(e.stateDir, e.folder, nil); !errors.Is(err, state.ErrLocked) {
 			if st != nil {
 				st.Close()

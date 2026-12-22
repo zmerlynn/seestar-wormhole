@@ -205,6 +205,15 @@ type Result struct {
 // at all, and the next pass will try again.
 const maxLosses = 3
 
+// A redial that fails is tried again after a wait, from retryFirst,
+// doubling, to retryMost. While it goes on failing, that is logged at
+// most once every retryLogEvery.
+const (
+	retryFirst    = time.Second
+	retryMost     = 30 * time.Second
+	retryLogEvery = 5 * time.Minute
+)
+
 // Stats counts what a [Copier.Run] met on the way.
 type Stats struct {
 	// Stalls counts the sessions found lost, each once however many
@@ -212,7 +221,8 @@ type Stats struct {
 	Stalls, Reconnects int
 	// Transfer is the time from the first download's start to the last
 	// one's end, every attempt counted, whether it worked or not, and
-	// adoptions not.
+	// adoptions not, less the time from finding a session lost to having
+	// a new one.
 	Transfer time.Duration
 }
 
@@ -231,12 +241,15 @@ var ErrLost = errors.New("lost the connection to the device")
 // because a session found lost meanwhile was closed, is not a result yet.
 // The first worker to find a session lost logs it and calls redial, which
 // ends that session and returns a new one; the other workers wait for it,
-// then go on over the new session. Each such file gets one more attempt,
-// and its result is the outcome of that: a file whose second attempt is
-// cut off again fails. Run ends with an error once redial fails or
-// maxLosses sessions in a row are lost with no file downloaded in between
-// ([ErrLost]): the other files not finished by then, started or not, get
-// no result.
+// then go on over the new session. A redial that fails, for any reason, is
+// tried again, after a wait, until one works or ctx is done, however long
+// that takes.
+// Each such file gets one more attempt, and its result is the outcome of
+// that: a file whose second attempt is cut off again fails. Run ends with
+// an error only once maxLosses sessions in a row are lost with no file
+// downloaded in between ([ErrLost]), which failed redials don't count
+// toward: the other files not finished by then, started or not, get no
+// result.
 // Calls to redial never overlap.
 //
 // A Copy, with or without Overwrite, is recorded as copied and a Replace as
@@ -300,6 +313,14 @@ func (c *Copier) Run(ctx context.Context, sess remote.Session, redial func(conte
 	}
 	wg.Wait()
 	l.stats.Transfer = l.last.Sub(l.first)
+	for _, o := range l.outages {
+		// Nothing may have downloaded after the last one.
+		end := o.end
+		if l.last.Before(end) {
+			end = l.last
+		}
+		l.stats.Transfer -= max(end.Sub(o.start), 0)
+	}
 	return l.stats, l.err
 }
 
@@ -327,14 +348,18 @@ type link struct {
 	next  int
 	retry []job
 	// losses counts the sessions lost since a file last downloaded, and
-	// redials the redials tried in the whole run.
+	// redials those redialed in the whole run, however many tries each took.
 	losses, redials int
 	stats           Stats
 	// first and last bound the download attempts.
 	first, last time.Time
+	outages     []outage
 	// err ends the run: no job starts once it is set.
 	err error
 }
+
+// outage is the time from finding a session lost to the end of its redial.
+type outage struct{ start, end time.Time }
 
 // downloaded widens the bounds of the download attempts to one from
 // start to end.
@@ -406,9 +431,9 @@ func (l *link) finished(ctx context.Context, j job, gen int, r Result) bool {
 	return false
 }
 
-// lost replaces the current session, which cut off j with err, or ends
-// the run. The caller holds l.mu, so the other workers wait for the new
-// session.
+// lost replaces the current session, which cut off j with err, trying
+// until it can or ctx is done, or ends the run. The caller holds l.mu, so
+// the other workers wait for the new session.
 func (l *link) lost(ctx context.Context, j job, err error) {
 	l.gen++
 	l.stats.Stalls++
@@ -425,13 +450,34 @@ func (l *link) lost(ctx context.Context, j job, err error) {
 		got = s.got
 	}
 	l.log.Warn("connection lost; reconnecting", "path", j.d.Path, "bytes", got, "size", j.d.Size, "reconnect", l.redials, "error", err)
-	sess, rerr := l.redial(ctx)
-	switch {
-	case rerr != nil && ctx.Err() == nil:
-		l.err = rerr
-	case rerr == nil:
-		l.sess = sess
-		l.stats.Reconnects++
+	start := time.Now()
+	defer func() { l.outages = append(l.outages, outage{start, time.Now()}) }()
+	wait := retryFirst
+	var logged time.Time
+	for tries := 1; ; tries++ {
+		sess, err := l.redial(ctx)
+		if err == nil {
+			l.sess = sess
+			l.stats.Reconnects++
+			if tries > 1 {
+				l.log.Info("reconnected", "reconnect", l.redials, "tries", tries, "elapsed", time.Since(start).Round(time.Millisecond))
+			}
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if tries == 1 || time.Since(logged) >= retryLogEvery {
+			logged = time.Now()
+			l.log.Warn("reconnect failed; trying again", "reconnect", l.redials, "tries", tries,
+				"elapsed", time.Since(start).Round(time.Millisecond), "wait", wait, "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, retryMost)
 	}
 }
 

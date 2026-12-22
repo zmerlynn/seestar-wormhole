@@ -117,10 +117,14 @@ names another.
   files sees half a file. A file partly copied when copying stops is copied
   again next time.
 - **A lost connection reconnects.** If the connection to the telescope
-  drops or stalls mid-check, copying connects again and goes on, starting
-  the file it was on again from its beginning. If it can't connect, or the
-  connection drops three times with no file copied in between, the check
-  ends, and the next check tries again.
+  drops or stalls while files are copying, copying connects again and goes
+  on, starting the file it was on again from its beginning. If it can't
+  connect, for whatever reason, it keeps trying until it can or you stop
+  copying. Otherwise only two things end the check early once files are
+  copying. If the connection drops three times in a row with no file copied
+  in between, the check ends, and the next one, if copying is still on,
+  tries again. If the app goes to reconnect and its connection now reaches a
+  different telescope, copying stops until you start it again.
 - **Some names fail.** A name Windows can't store fails on Windows, and two
   names that differ only in upper and lower case fail everywhere. They are
   never renamed. See [names that fail](reference/files-cli.md#names-that-fail).
