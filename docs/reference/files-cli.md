@@ -499,9 +499,9 @@ Sync runs until it receives Ctrl+C (SIGINT) or SIGTERM, or until the pass of
 
 Files cut off by the stop or not yet started are counted as `unfinished` in
 the `pass stopped` line, without a line each; `failed` there counts only files
-that failed before the stop. The next run copies the unfinished files. A signal during the wait between passes exits 0 at once.
-Only complete files are in the state, so the next run carries on where this
-one stopped.
+that failed before the stop. The next run picks up the unfinished files. A
+signal during the wait between passes exits 0 at once. Only complete files are
+in the state, so the next run carries on where this one stopped.
 
 ## Logs
 
@@ -611,7 +611,7 @@ WARN record listed above, without summary counts.
 | `adopted` | Files hashed in place and recorded as `adopted`. |
 | `waiting` | Files not ready yet. They have no line of their own. |
 | `failed` | Files that failed, each with its own `file failed` line. |
-| `unfinished` | Only on `pass stopped`: files the pass was to copy, replace or adopt that the stop cut off or that were not started. They have no line of their own, and the next run copies them. 0 if the stop came before the listing ended. |
+| `unfinished` | Only on `pass stopped`: files the pass was to copy, replace or adopt that the stop cut off or that were not started. They have no line of their own, and the next run picks them up. 0 if the stop came before the listing ended. |
 | `skipped` | Files and folders an exclude left out, each with its own `skipped` line. What is in a skipped folder is not counted. |
 | `unmatched` | Files and folders that no `--include` selects and no exclude matches. They have no line of their own. What is in a folder that is not listed is not counted. Always 0 without `--include`. |
 | `bytes` | Bytes downloaded: the sizes of the copied and replaced files. |
