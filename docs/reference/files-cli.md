@@ -234,12 +234,18 @@ or the path of a file that couldn't be opened or parsed:
 ### Performance
 
 `--workers` sets how many files are copied at once. Keep the default of 4.
-In one setup, copying through a seestar-wormhole listener:
+In one setup in November 2026, on firmware 9.75, copying through a
+seestar-wormhole listener with an earlier version of the copy command:
 
 - 1 worker copied 1.17 GB in 4 minutes 16 seconds, about 4.3 MiB/s;
 - 4 workers copied 330,833,790 bytes in 36 to 42 seconds, about 7.5 to
   8.8 MiB/s;
 - earlier tests of that path topped out near 10 MiB/s.
+
+In December 2026, on firmware 10.03 with 0.8.2-rc.1 in the same setup, copies
+of 10.9 and 28.8 GB ran at 3.9 and 3.8 MiB/s with 1 worker. Packet loss on the
+way from the telescope slows a copy a lot: with 1% loss added, one ran at
+1.1 MiB/s instead of 4.0. 4 workers haven't been measured again.
 
 These are one setup's measurements, not guarantees. One worker was slower
 than four in these measurements. More workers may not help once the link is

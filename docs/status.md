@@ -3,15 +3,16 @@
 See [known issues and accepted limits](known-issues.md) for the limits that
 remain by choice.
 
-What's been tested and what hasn't, as of November 16, 2026. The short version is
+What's been tested and what hasn't, as of December 23, 2026. The short version is
 in the [README](../README.md#status).
 
 ## Telescopes
 
 Daily-use testing was on one **Seestar S50 Pro, firmware 9.31**. The same
-telescope now runs **firmware 9.75**, with the narrower coverage below. Other
-Seestar models on the same cloud service are expected to work, since they
-share the connection, but operation on other models has not been observed.
+telescope moved to **firmware 9.75** and, on December 1, 2026, to **firmware
+10.03**, with the coverage below. Other Seestar models on the same cloud
+service are expected to work, since they share the connection, but operation on
+other models has not been observed.
 
 In November 2026, a user reported that a telescope shared with or rented to
 their account was missing from the account telescope list in v0.5.0 and
@@ -23,9 +24,39 @@ tested separately. See [device selection](reference/connection-cli.md#device-sel
 
 ### Firmware 10.03
 
-Support for 10.03's encrypted control port follows the spec and is tested
-only against a simulated telescope; it has not been tested on a device.
-See [site protection](reference/connection-cli.md#firmware-1003s-encrypted-control-port).
+On December 1, 2026, the telescope was updated to 10.03 through the proxy, and
+the 0.8.1 build (commit bde07c8c) was checked with it:
+
+- The [encrypted control port](reference/connection-cli.md#firmware-1003s-encrypted-control-port):
+  the iOS app connected through the proxy, and the proxy set up its encrypted
+  session with no warnings or errors.
+- Site protection inside that session: the app's clock and location setters
+  were blocked, both when it connected and when the site was changed in the
+  app.
+- Plaintext clients on port 4700, with and without signing in: control reads
+  worked, and a night plan was sent and read back.
+
+The proxy has run on Linux against 10.03 since then.
+
+On December 22 and 23, 2026, 0.8.2-rc.1 (commit e08ae19f) and 0.8.2-rc.2
+(commit a5dc86d1) ran the proxy and the file commands on Linux arm64:
+
+- `seestar-wormhole-cli sync` through the proxy, with rc.1: 39.6 GB in two
+  runs at 3.8 to 3.9 MiB/s, with no differences in the 1,323 files compared.
+  Follow mode, the folder lock and stopping a copy also worked.
+- Copying with packets lost or arriving out of order, with rc.1: every copy
+  finished. See [performance](reference/files-cli.md#performance).
+- Copying through a lost connection, with rc.2: a connection that went silent,
+  one that was cut and refused for 60 seconds, and 45 seconds with no traffic
+  at all. Each copy reconnected and finished all 24 files.
+- `seestar-wormhole-cli delete` as a dry run only.
+
+The maintainer also used the 0.8.2-rc.2 app on a Mac, through Telescope
+Network: connecting and control, Copy, Browse and Free up space.
+
+Not tested with either candidate: the app on this network, `browse` from the command line,
+deleting files with `seestar-wormhole-cli delete`, and the Windows and Linux
+apps.
 
 ### Firmware 9.75
 
@@ -77,7 +108,7 @@ The November 12-16, 2026 runs, on development builds of 0.8.0 (commits
 - [Profiles as tabs](ui.md#profiles-two-telescopes-at-once): five checks,
   with no issues found.
 
-Not tested by hand in this release: **Check now** pressed as a copy pass ends
+Not tested by hand in 0.8.0: **Check now** pressed as a copy pass ends
 (#66), an Alpaca app such as NINA through the proxy, the Windows and Linux
 apps, and Telescope Network: the runs that name a route went through the home
 relay on this network.
@@ -154,6 +185,9 @@ telescope's folder. Free up space's **Before deleting, check** and a
 `seestar-wormhole-cli delete` dry run were checked too. `browse` hasn't been
 run from the command line against a telescope, `delete` has run as a dry
 run, and the file commands haven't been run against one on Windows.
+
+For the December 2026 runs of 0.8.2's release candidates, see
+[firmware 10.03](#firmware-1003).
 
 Two 0.7.0 additions are tested only in CI. The Mac app's Info.plist carries
 the Local Network usage text, and a **Test**, **Save**, copy pass or Preview on
