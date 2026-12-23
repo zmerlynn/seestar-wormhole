@@ -12,7 +12,7 @@ if the telescope were sitting on your desk. The phone app finds it on your home
 Wi-Fi. seestar_alp connects to it. Images download from it. Everything shares
 one connection.
 
-Daily-use coverage is on firmware 9.31, with control testing on 9.75; see [device and firmware coverage](docs/status.md#telescopes).
+Tested on a Seestar S50 Pro, now with firmware 10.03; see [device and firmware coverage](docs/status.md#telescopes).
 
 ## Install
 
@@ -79,7 +79,7 @@ in the wrong time zone starts at the wrong hour, too.
 
 Before using the proxy, make sure the telescope has the right site. To change it, connect the app directly to the device; the device keeps its own clock. See [site protection](docs/reference/connection-cli.md#site-protection).
 
-Firmware 10.03 encrypts the app's control messages. So that it can keep blocking site changes, the proxy decrypts and re-encrypts them, using the key shipped in the Seestar app; local clients connect to it in plaintext. This follows the spec and has not been tested on a 10.03 telescope.
+Firmware 10.03 encrypts the app's control messages. So that it can keep blocking site changes, the proxy decrypts and re-encrypts them, using the key shipped in the Seestar app; local clients connect to it in plaintext. This has been tested on a 10.03 telescope with the iOS app and with plaintext clients.
 
 ## Use the UI
 

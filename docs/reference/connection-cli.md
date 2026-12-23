@@ -450,8 +450,8 @@ app, which is the same in every install; it is embedded in the binaries (see
 [NOTICE](../../NOTICE)). If unwrapping fails, the reply is forwarded unchanged
 and the proxy logs ERROR `rpc1_unavailable`; the telescope then refuses
 unprotected requests outside the spec's six plaintext exceptions. Without `msg_fmt` `rpc1`, as
-on 9.75, and on every other port, no byte changes. 10.03 support follows the
-spec and has not been tested on a device; see [status](../status.md#firmware-1003).
+on 9.75, and on every other port, no byte changes. For what has been tested on
+a telescope, see [status](../status.md#firmware-1003).
 
 Alpaca on 32323, forwarded by default, is not inspected either, so an Alpaca
 client can change the telescope's site and time. `-p 0:32323` turns it off.
