@@ -34,13 +34,19 @@ func TestDTLSOpenSSL(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			// Reserve an ephemeral loopback port, then release it for the subprocess.
+			// Reserve an ephemeral loopback port for the subprocess. Open the test's
+			// own socket before releasing it, or the kernel can give both the same port.
 			reservation, e := net.ListenPacket("udp4", "127.0.0.1:0")
 			if e != nil {
 				t.Fatal(e)
 			}
 			addr := reservation.LocalAddr().String()
+			udp, e := net.ListenPacket("udp4", "127.0.0.1:0")
 			reservation.Close()
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer udp.Close()
 			key := sha256.Sum256([]byte("password"))
 			// Use OpenSSL's DTLS cookie listener and the fixture's IPv4 endpoint.
 			// Both suites must still complete and exchange records.
@@ -65,10 +71,6 @@ func TestDTLSOpenSSL(t *testing.T) {
 					t.Logf("OpenSSL exit: %v; stderr: %s", err, &stderr)
 				}
 			}()
-			udp, e := net.ListenPacket("udp4", "127.0.0.1:0")
-			if e != nil {
-				t.Fatal(e)
-			}
 			remote, e := net.ResolveUDPAddr("udp4", addr)
 			if e != nil {
 				t.Fatal(e)
