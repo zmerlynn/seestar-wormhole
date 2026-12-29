@@ -1,4 +1,4 @@
 ## Status
 
-Source: https://github.com/golang/crypto/tree/7b82a4e95df4499652dca2c0d4185de9fffbdc8f/pbkdf2
+Source: https://github.com/golang/crypto/tree/a6a393ffd658b286f64f141b06cbd94e516d3a64/pbkdf2
 

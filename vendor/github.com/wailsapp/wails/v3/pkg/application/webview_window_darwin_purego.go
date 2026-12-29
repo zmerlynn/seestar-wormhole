@@ -12,6 +12,7 @@ import (
 	"github.com/ebitengine/purego/objc"
 	"github.com/wailsapp/wails/v3/internal/assetserver"
 	"github.com/wailsapp/wails/v3/internal/assetserver/webview"
+	"github.com/wailsapp/wails/v3/internal/objcblock"
 	"github.com/wailsapp/wails/v3/internal/runtime"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
@@ -401,7 +402,7 @@ func registerWindowDelegateClass() id {
 					panel.send("setCanChooseDirectories:", get[bool](id(params), "allowsDirectories"))
 				}
 				window := id(wv).send("window")
-				block := objc.NewBlock(func(b objc.Block, result int) {
+				block := objcblock.New(func(b objc.Block, result int) {
 					var urls objc.ID
 					if result == nsModalResponseOK {
 						urls = panel.send("URLs").raw()
@@ -464,7 +465,9 @@ func (w *macosWebviewWindow) run() {
 		if options.MaxWidth != 0 || options.MaxHeight != 0 {
 			w.setMaxSize(options.MaxWidth, options.MaxHeight)
 		}
-		w.enableDevTools()
+		if options.NativeContent == nil {
+			w.enableDevTools()
+		}
 		w.setContentProtection(options.ContentProtectionEnabled)
 		w.setBackgroundColour(options.BackgroundColour)
 		w.applyMacOptions(options)
@@ -495,6 +498,9 @@ func (w *macosWebviewWindow) run() {
 			}
 		}
 
+		if w.attachNativeContent() {
+			return
+		}
 		startURL, err := assetserver.GetStartURL(options.URL)
 		if err != nil {
 			globalApplication.handleFatalError(err)
@@ -553,7 +559,7 @@ func (w *macosWebviewWindow) applyMacOptions(options WebviewWindowOptions) {
 		w.setTransparentBackdrop()
 		w.setWebviewTransparent()
 	case MacBackdropTranslucent:
-		w.setTranslucentBackdrop()
+		w.setTranslucentBackdrop(w.backdropMaterial(macOptions.TranslucentMaterial, "Mac.TranslucentMaterial"))
 		w.setWebviewTransparent()
 	case MacBackdropLiquidGlass:
 		w.applyLiquidGlass()
@@ -661,9 +667,14 @@ func (w *macosWebviewWindow) createWindow(options WebviewWindowOptions) {
 		w.setTitleVisibility(true)
 	}
 
+	if options.NativeContent != nil {
+		// Native content draws in the content view itself: no WKWebView is made.
+		return
+	}
+
 	// WebView configuration.
 	config := class("WKWebViewConfiguration").send("alloc").send("init")
-	config.send("setSuppressesIncrementalRendering:", true)
+	config.send("setSuppressesIncrementalRendering:", macSuppressesIncrementalRendering(osVersion()))
 	appName := options.Mac.WebviewPreferences.ApplicationNameForUserAgent
 	if appName == "" {
 		appName = "wails.io"
@@ -883,6 +894,17 @@ func (w *macosWebviewWindow) installFileDropView(contentView id, width, height i
 	contentView.send("addSubview:", dragView)
 	// The content view retains the drag view; drop the creation reference.
 	dragView.send("release")
+}
+
+// macSuppressesIncrementalRendering reports whether the web view should hold
+// back painting while a load is unfinished. That crashed the web view on macOS
+// 26 (#4592). It also withholds painting for seconds, and for as long as new
+// navigations keep restarting that wait (#6706).
+//
+// macOS went from 15 to 26, so the cut-off is 16: it also covers a system that
+// reports macOS 26 as 16 to a binary stamped with an older SDK.
+func macSuppressesIncrementalRendering(v nsOperatingSystemVersion) bool {
+	return v.Major < 16
 }
 
 func applyWebviewPreferences(webView, config id, prefs MacWebviewPreferences, fraudulentWarnings bool) {
@@ -1604,7 +1626,7 @@ func (w *macosWebviewWindow) attachModal(modalWindow *WebviewWindow) {
 	}
 	modal := id(uintptr(modalNativeWindow))
 	runOnMain(func() {
-		block := objc.NewBlock(func(b objc.Block, returnCode int) {})
+		block := objcblock.New(func(b objc.Block, returnCode int) {})
 		w.win().send("beginSheet:completionHandler:", modal, block)
 		// beginSheet: copies the block; release our +1.
 		block.Release()
@@ -1690,10 +1712,15 @@ func (w *macosWebviewWindow) setTransparentBackdrop() {
 }
 
 func (w *macosWebviewWindow) setWebviewTransparent() {
+	if w.wkWebView == nil {
+		return // native content has no webview
+	}
 	wailsPrivateSetWebviewTransparent(w.webview())
 }
 
-func (w *macosWebviewWindow) setTranslucentBackdrop() {
+// setTranslucentBackdrop puts a frosted effect view behind the window. A material
+// above 0 replaces AppKit's default (appearance-based) one: see backdropMaterial.
+func (w *macosWebviewWindow) setTranslucentBackdrop(material int) {
 	contentView := w.win().send("contentView")
 	bounds := get[NSRect](contentView, "bounds")
 	const behindWindow = 0
@@ -1704,6 +1731,9 @@ func (w *macosWebviewWindow) setTranslucentBackdrop() {
 	effectView.send("setAutoresizingMask:", uint(autoWidth|autoHeight))
 	effectView.send("setBlendingMode:", behindWindow)
 	effectView.send("setState:", stateActive)
+	if material > 0 {
+		effectView.send("setMaterial:", material)
+	}
 	contentView.send("addSubview:positioned:relativeTo:", effectView, belowWindow, objc.ID(0))
 	// The content view retains the subview; drop the creation reference.
 	effectView.send("release")
@@ -1729,8 +1759,10 @@ func (w *macosWebviewWindow) applyLiquidGlass() {
 		options.CornerRadius = 0
 	}
 	if !classExists("NSGlassEffectView") {
+		// Fall back to translucent, in the material asked for if there is one.
+		material := w.backdropMaterial(options.Material, "Mac.LiquidGlass.Material")
 		runOnMain(func() {
-			w.setTranslucentBackdrop()
+			w.setTranslucentBackdrop(material)
 			w.setWebviewTransparent()
 		})
 		globalApplication.debug("Liquid Glass not supported on this macOS version, falling back to translucent", "window", w.parent.id)

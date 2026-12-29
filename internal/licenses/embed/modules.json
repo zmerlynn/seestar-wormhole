@@ -96,9 +96,10 @@
   },
   {
     "Path": "github.com/pierrec/lz4/v4",
-    "SPDX": "BSD-3-Clause",
+    "SPDX": "BSD-3-Clause AND BSD-2-Clause",
     "Files": [
-      "vendor/github.com/pierrec/lz4/v4/LICENSE"
+      "vendor/github.com/pierrec/lz4/v4/LICENSE",
+      "vendor/github.com/pierrec/lz4/v4/LICENSE-lz4"
     ]
   },
   {
