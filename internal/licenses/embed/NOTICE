@@ -23,7 +23,7 @@ Vendored modules and the license files copied into vendor/:
 | github.com/google/uuid | vendor/github.com/google/uuid/LICENSE | BSD-3-Clause |
 | github.com/hirochachacha/go-smb2/v2 | vendor/github.com/hirochachacha/go-smb2/v2/LICENSE | BSD-2-Clause |
 | github.com/inconshreveable/mousetrap | vendor/github.com/inconshreveable/mousetrap/LICENSE | Apache-2.0 |
-| github.com/pierrec/lz4/v4 | vendor/github.com/pierrec/lz4/v4/LICENSE | BSD-3-Clause |
+| github.com/pierrec/lz4/v4 | vendor/github.com/pierrec/lz4/v4/LICENSE and vendor/github.com/pierrec/lz4/v4/LICENSE-lz4 | BSD-3-Clause AND BSD-2-Clause |
 | github.com/pion/dtls/v3 | vendor/github.com/pion/dtls/v3/LICENSE | MIT |
 | github.com/pion/logging | vendor/github.com/pion/logging/LICENSE | MIT |
 | github.com/pion/transport/v5 | vendor/github.com/pion/transport/v5/LICENSE | MIT |

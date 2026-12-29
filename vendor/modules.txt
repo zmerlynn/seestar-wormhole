@@ -5,11 +5,10 @@ github.com/coder/websocket/internal/bpool
 github.com/coder/websocket/internal/errd
 github.com/coder/websocket/internal/util
 github.com/coder/websocket/internal/wsjs
-github.com/coder/websocket/wsjson
 # github.com/danieljoos/wincred v1.2.3
 ## explicit; go 1.18
 github.com/danieljoos/wincred
-# github.com/ebitengine/purego v0.11.1
+# github.com/ebitengine/purego v0.11.3
 ## explicit; go 1.25.0
 github.com/ebitengine/purego
 github.com/ebitengine/purego/internal/cgo
@@ -19,10 +18,10 @@ github.com/ebitengine/purego/objc
 # github.com/geoffgarside/ber v1.1.0
 ## explicit; go 1.13
 github.com/geoffgarside/ber
-# github.com/git-pkgs/gitignore v1.4.0
+# github.com/git-pkgs/gitignore v1.4.1
 ## explicit; go 1.26
 github.com/git-pkgs/gitignore
-# github.com/go-crypt/x v0.4.17
+# github.com/go-crypt/x v0.5.0
 ## explicit; go 1.26.0
 github.com/go-crypt/x/pbkdf2
 # github.com/go-krb5/krb5 v0.1.1-0.20260910042439-3e50d4009c09
@@ -71,7 +70,7 @@ github.com/go-krb5/x/rpc/ndr
 # github.com/go-ole/go-ole v1.3.0
 ## explicit; go 1.12
 github.com/go-ole/go-ole
-# github.com/godbus/dbus/v5 v5.2.2
+# github.com/godbus/dbus/v5 v5.2.4
 ## explicit; go 1.20
 github.com/godbus/dbus/v5
 github.com/godbus/dbus/v5/introspect
@@ -99,8 +98,8 @@ github.com/hirochachacha/go-smb2/v2/x/wire
 # github.com/inconshreveable/mousetrap v1.1.0
 ## explicit; go 1.18
 github.com/inconshreveable/mousetrap
-# github.com/pierrec/lz4/v4 v4.1.22
-## explicit; go 1.14
+# github.com/pierrec/lz4/v4 v4.1.35
+## explicit; go 1.22
 github.com/pierrec/lz4/v4
 github.com/pierrec/lz4/v4/internal/lz4block
 github.com/pierrec/lz4/v4/internal/lz4errors
@@ -161,7 +160,7 @@ github.com/spf13/cobra
 # github.com/spf13/pflag v1.1.0
 ## explicit; go 1.12
 github.com/spf13/pflag
-# github.com/wailsapp/wails/v3 v3.1.0
+# github.com/wailsapp/wails/v3 v3.2.0
 ## explicit; go 1.26.0
 github.com/wailsapp/wails/v3/internal/assetserver
 github.com/wailsapp/wails/v3/internal/assetserver/bundledassets
@@ -177,15 +176,18 @@ github.com/wailsapp/wails/v3/internal/devruntime
 github.com/wailsapp/wails/v3/internal/fileexplorer
 github.com/wailsapp/wails/v3/internal/git
 github.com/wailsapp/wails/v3/internal/go-common-file-dialog/cfd
+github.com/wailsapp/wails/v3/internal/gtk4lib
 github.com/wailsapp/wails/v3/internal/hash
 github.com/wailsapp/wails/v3/internal/lo
 github.com/wailsapp/wails/v3/internal/mailbox
+github.com/wailsapp/wails/v3/internal/objcblock
 github.com/wailsapp/wails/v3/internal/operatingsystem
 github.com/wailsapp/wails/v3/internal/optional
 github.com/wailsapp/wails/v3/internal/runtime
 github.com/wailsapp/wails/v3/internal/signal
 github.com/wailsapp/wails/v3/internal/sliceutil
 github.com/wailsapp/wails/v3/internal/tint
+github.com/wailsapp/wails/v3/internal/usernssandbox
 github.com/wailsapp/wails/v3/internal/userpaths
 github.com/wailsapp/wails/v3/internal/uuid
 github.com/wailsapp/wails/v3/internal/version
