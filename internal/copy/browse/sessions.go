@@ -77,8 +77,10 @@ type Sessions struct {
 
 	mu      sync.Mutex
 	closed  bool
-	cur     *session // the current session, or nil
-	pending *dialing // the dial in progress, or nil
+	cur     *session   // the current session, or nil
+	pending *dialing   // the dial in progress, or nil
+	closing int        // sessions detached, or dialed too late, and not yet closed
+	settled *sync.Cond // on mu; broadcast as closing drops
 }
 
 // session is one dialed session and its pool bookkeeping.
@@ -115,8 +117,9 @@ type Lease struct {
 func NewSessions(ctx context.Context, dial func(context.Context) (remote.Session, error), log *slog.Logger, rep Reporter) *Sessions {
 	ctx, stop := context.WithCancel(ctx)
 	p := &Sessions{ctx: ctx, stop: stop, dial: dial, log: log, rep: rep}
+	p.settled = sync.NewCond(&p.mu)
 	// The pool's own end cancels ctx too, which unregisters this from
-	// the parent; Close then changes nothing.
+	// the parent; Close then closes nothing.
 	context.AfterFunc(ctx, p.Close)
 	return p
 }
@@ -179,11 +182,7 @@ func (p *Sessions) startDial() *dialing {
 			s = nil
 		}
 		if !timer.Stop() {
-			if err == nil {
-				p.closeSession(s)
-				s = nil
-			}
-			err = errNoAnswer{}
+			err = errNoAnswer{} // a session dialed too late is closed below
 		}
 		// A request that fails with it fails in connecting; its text is
 		// unchanged.
@@ -210,17 +209,22 @@ func (p *Sessions) startDial() *dialing {
 		}
 		d.sess, d.err = sess, err
 		close(d.done)
+		late := sess == nil && s != nil
+		if late {
+			p.closing++
+		}
 		p.mu.Unlock()
+		if late {
+			p.closeSession(s)
+			p.settle()
+		}
+		if sess == nil {
+			cancel()
+		}
 		// A dial that ends as the pool closes neither failed nor
 		// succeeded.
 		if !closed {
 			p.rep.send(diagnostic.OpConnect, err, false, seq)
-		}
-		if sess == nil {
-			if s != nil {
-				p.closeSession(s)
-			}
-			cancel()
 		}
 	}()
 	return d
@@ -269,11 +273,7 @@ func (p *Sessions) retire(s *session, reason string, ok func() bool) {
 		p.mu.Unlock()
 		return
 	}
-	p.cur = nil
-	if s.idle != nil {
-		s.idle.Stop()
-		s.idle = nil
-	}
+	p.detach()
 	closed := p.closed
 	p.mu.Unlock()
 	p.end(s, reason)
@@ -282,8 +282,28 @@ func (p *Sessions) retire(s *session, reason string, ok func() bool) {
 	}
 }
 
+// detach leaves the pool without its current session, which the caller
+// then ends; p.mu is held.
+func (p *Sessions) detach() {
+	if p.cur.idle != nil {
+		p.cur.idle.Stop()
+		p.cur.idle = nil
+	}
+	p.cur = nil
+	p.closing++
+}
+
+// settle counts a session in closing as closed.
+func (p *Sessions) settle() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closing--
+	p.settled.Broadcast()
+}
+
 // end closes a detached session and ends its context, even if Close panics.
 func (p *Sessions) end(s *session, reason string) {
+	defer p.settle()
 	p.closeSession(s.s)
 	s.cancel()
 	p.log.Info("session closed", "reason", reason)
@@ -300,12 +320,22 @@ func (p *Sessions) closeSession(s remote.Session) {
 // Gets fail without dialing, a dial that still succeeds is closed, and Fail
 // and Release change nothing. Close may be called more than once, and
 // after Retire.
+//
+// Close returns once every session the pool was already closing, on any
+// goroutine, has closed too, so a program may exit after it. It waits for
+// no lease, and for no dial that ignores its cancellation. A session's
+// Close must not call it.
 func (p *Sessions) Close() {
 	p.shut(false)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for p.closing > 0 {
+		p.settled.Wait()
+	}
 }
 
-// shut is Close, or Retire when leased. A Close after Retire closes a
-// session still leased at once.
+// shut is Close without its wait, or Retire when leased. A Close after
+// Retire closes a session still leased at once.
 func (p *Sessions) shut(leased bool) {
 	p.mu.Lock()
 	if p.closed && (leased || p.cur == nil) {
@@ -320,10 +350,8 @@ func (p *Sessions) shut(leased bool) {
 		p.mu.Unlock()
 		return
 	}
-	p.cur = nil
-	if s != nil && s.idle != nil {
-		s.idle.Stop()
-		s.idle = nil
+	if s != nil {
+		p.detach()
 	}
 	p.mu.Unlock()
 	if s != nil {
@@ -336,7 +364,8 @@ func (p *Sessions) shut(leased bool) {
 // stays open until its last lease is released, so a download in progress
 // finishes; that release closes it. Later Gets fail without dialing, a
 // dial in progress is canceled at once, and Retire after Close, or again,
-// changes nothing.
+// changes nothing. Retire doesn't wait for a session another goroutine is
+// closing.
 func (p *Sessions) Retire() {
 	p.shut(true)
 }
@@ -390,7 +419,7 @@ func (l *Lease) Release() {
 		p.mu.Unlock()
 		return
 	}
-	p.cur = nil
+	p.detach()
 	p.mu.Unlock()
 	p.end(l.s, "stopped")
 	p.stop()

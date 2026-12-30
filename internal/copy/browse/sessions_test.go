@@ -148,6 +148,93 @@ func TestCloseIsIdempotent(t *testing.T) {
 	})
 }
 
+// Close waits for a session another goroutine is closing, whatever made it
+// close; Retire doesn't.
+func TestCloseWaitsForClosingSession(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string // reason is empty for a session never opened
+		slow, gated  bool   // the dial answers after its limit, or at d.gate
+		end          func(p *Sessions, d *dialer, l *Lease, stop, leave func())
+	}{
+		{name: "context ended", reason: "stopped", end: func(_ *Sessions, _ *dialer, _ *Lease, stop, _ func()) { stop() }},
+		{name: "idle", reason: "idle", end: func(_ *Sessions, _ *dialer, l *Lease, _, _ func()) {
+			l.Release()
+			time.Sleep(idleTimeout)
+		}},
+		{name: "failed", reason: "failed", end: func(_ *Sessions, _ *dialer, l *Lease, _, _ func()) { go l.Fail(io.ErrUnexpectedEOF) }},
+		{name: "stuck", reason: "stuck", end: func(_ *Sessions, _ *dialer, _ *Lease, _, leave func()) {
+			leave()
+			time.Sleep(cancelGrace)
+		}},
+		{name: "last release", reason: "stopped", end: func(p *Sessions, _ *dialer, l *Lease, _, _ func()) {
+			p.Retire()
+			go l.Release()
+		}},
+		{name: "dial after close", gated: true, end: func(p *Sessions, d *dialer, _ *Lease, _, _ func()) {
+			p.Close()
+			close(d.gate)
+		}},
+		{name: "dial after its limit", slow: true, end: func(*Sessions, *dialer, *Lease, func(), func()) {
+			time.Sleep(dialTimeout + time.Second)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				gate := make(chan struct{})
+				d := &dialer{fsys: fstest.MapFS{}}
+				d.setup = func(s *spy) {
+					s.closeGate = gate
+					if tc.slow {
+						time.Sleep(dialTimeout + time.Second)
+					}
+				}
+				if tc.gated {
+					d.gate = make(chan struct{})
+				}
+				ctx, stop := context.WithCancel(context.Background())
+				defer stop()
+				reqCtx, leave := context.WithCancel(context.Background())
+				defer leave()
+				log, logs := newLog()
+				p := NewSessions(ctx, d.dial, log, Reporter{})
+				var l *Lease
+				if tc.reason != "" {
+					l = mustGet(t, p, reqCtx)
+				} else {
+					go p.Get(reqCtx)
+					synctest.Wait()
+				}
+				tc.end(p, d, l, stop, leave)
+				synctest.Wait()
+				s := d.session(0)
+				if s.n("Close") != 1 || s.closed() {
+					t.Fatalf("Close calls = %d, closed %v; want one under way", s.n("Close"), s.closed())
+				}
+				p.Retire()
+				returned := make(chan struct{})
+				go func() {
+					p.Close()
+					close(returned)
+				}()
+				synctest.Wait()
+				select {
+				case <-returned:
+					t.Error("Close returned before the session closed")
+				default:
+				}
+				close(gate)
+				<-returned
+				if !s.closed() || s.n("Close") != 1 {
+					t.Errorf("after Close: Close calls = %d, closed %v; want 1 and closed", s.n("Close"), s.closed())
+				}
+				if tc.reason != "" && logs.count("session closed", "reason="+tc.reason) != 1 {
+					t.Errorf("logs:\n%s", logs)
+				}
+			})
+		})
+	}
+}
+
 func TestFailedDialCancelsItsContext(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := &dialer{fsys: fstest.MapFS{}, err: errors.New("no route")}

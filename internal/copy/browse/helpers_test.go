@@ -62,6 +62,7 @@ type spy struct {
 	seekFault  func(offset int64, whence int) error // if not nil, each file Seek's error
 	readFault  func() error                         // if not nil, called by each file Read first; a non-nil result is its error
 	closePanic bool                                 // Close panics once it has closed
+	closeGate  chan struct{}                        // if not nil, Close waits for it to close first
 	done       chan struct{}
 	once       sync.Once
 
@@ -123,6 +124,9 @@ func (s *spy) Open(ctx context.Context, p string) (remote.File, error) {
 
 func (s *spy) Close() error {
 	s.count("Close")
+	if s.closeGate != nil {
+		<-s.closeGate
+	}
 	s.once.Do(func() { close(s.done) })
 	err := s.fake.Close()
 	if s.closePanic {
