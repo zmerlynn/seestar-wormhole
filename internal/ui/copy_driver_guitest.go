@@ -262,7 +262,7 @@ func (d *guiTestDriver) copyConfirmQuit() error {
 	if err := d.copyAsked(); err != nil {
 		return fmt.Errorf("quitting didn't ask to confirm: %w", err)
 	}
-	return d.shellClick("k-cgo")
+	return d.quitClick("k-cgo", true)
 }
 
 // copyRelaunch checks that the settings the first launch saved are read

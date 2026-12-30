@@ -5,11 +5,13 @@ package ui
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -262,6 +264,48 @@ assert(messages.includes('wails:event:emit:guitest:probe:8'), 'late driver scrip
 assert(!messages.includes('wails:event:emit:guitest:probe:10'), 'late script acknowledged a newer sequence');
 `
 	runGUIJavaScript(t, history)
+}
+
+// A quit that takes the main thread before the click's receipt leaves ExecJS
+// waiting on it. The window's lifetime ending is the receipt then; without
+// it, the driver must still fail.
+func TestGUITestQuitClickMainThreadTaken(t *testing.T) {
+	for _, quits := range []bool{true, false} {
+		t.Run(fmt.Sprintf("quits=%t", quits), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if !quits {
+				ctx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
+				defer cancel()
+			}
+			windowCtx, windowDone := context.WithCancel(t.Context())
+			defer windowDone()
+			mainThread := make(chan struct{})
+			defer close(mainThread)
+			var calls atomic.Int32
+			d := &guiTestDriver{ctx: ctx, windowCtx: windowCtx, out: io.Discard,
+				on: func(string, func(*application.CustomEvent)) func() { return func() {} },
+				execJS: func(string) {
+					if calls.Add(1) == 1 && quits {
+						windowDone()
+					}
+					<-mainThread
+				}}
+			err := d.quitClick("quit", true)
+			if quits && err != nil {
+				t.Fatal(err)
+			}
+			if !quits && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("a click with no receipt and no quit: %v; want a timeout", err)
+			}
+			if n := calls.Load(); n != 1 {
+				t.Fatalf("%d scripts queued behind the main thread, want 1", n)
+			}
+			if quits && d.quitClick("quit", true) == nil {
+				t.Fatal("a click after the window's lifetime passed")
+			}
+		})
+	}
 }
 
 func runGUIJavaScript(t *testing.T, script string) {

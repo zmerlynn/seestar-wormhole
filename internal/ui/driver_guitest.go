@@ -73,12 +73,19 @@ func inTab(js string) string {
 func (d *guiTestDriver) tabJS(script string) { d.w.ExecJS(inTab(script)) }
 
 func (d *guiTestDriver) runProbe(js string, shell bool) error {
-	execJS, on := d.execJS, d.on
+	execJS := d.execJS
 	if execJS == nil {
 		execJS = d.w.ExecJS
-		if !shell {
-			js = inTab(js)
-		}
+	}
+	return d.probeWith(js, shell, nil, execJS)
+}
+
+// probeWith runs js through execJS until its receipt arrives or ended closes.
+func (d *guiTestDriver) probeWith(js string, shell bool, ended <-chan struct{}, execJS func(string)) error {
+	on := d.on
+	// Headless tests run the script itself, with no shell around it.
+	if d.execJS == nil && !shell {
+		js = inTab(js)
 	}
 	if on == nil {
 		on = d.app.Event.On
@@ -104,6 +111,8 @@ func (d *guiTestDriver) runProbe(js string, shell bool) error {
 	err := guitest.Wait(d.ctx, "DOM probe "+strconv.Itoa(d.seq), func() bool {
 		select {
 		case <-ack:
+			return true
+		case <-ended:
 			return true
 		default:
 			execJS(js)
@@ -168,6 +177,32 @@ func (d *guiTestDriver) click(id string) error {
 
 func (d *guiTestDriver) shellClick(id string) error {
 	return d.runProbe(guiTestClickProbeScript(id, d.seq+1), true)
+}
+
+// quitClick clicks a control that quits the app, in the shell or the first
+// tab's page. Quitting can take the native main thread before the click's
+// receipt arrives, and a retry's ExecJS would then wait on that thread, which
+// waits for the driver in OnShutdown. So the end of the window's lifetime,
+// which precedes that, is a receipt too, and ExecJS runs off the driver.
+// The harness still checks that the process exits. A Quit that asks first or
+// waits for a slow release leaves time for the receipt: click is for those.
+func (d *guiTestDriver) quitClick(id string, shell bool) error {
+	if d.windowCtx.Err() != nil {
+		return fmt.Errorf("window lifetime ended before %s was clicked", id)
+	}
+	execJS := d.execJS
+	if execJS == nil {
+		execJS = d.w.ExecJS
+	}
+	idle := make(chan struct{}, 1)
+	idle <- struct{}{}
+	return d.probeWith(guiTestClickProbeScript(id, d.seq+1), shell, d.windowCtx.Done(), func(js string) {
+		select {
+		case <-idle:
+			go func() { execJS(js); idle <- struct{}{} }()
+		default: // The last one still waits for the main thread.
+		}
+	})
 }
 
 func guiTestClickProbeScript(id string, sequence int) string {
@@ -409,7 +444,7 @@ func (d *guiTestDriver) drive() error {
 				return err
 			}
 		}
-		return d.click("quit")
+		return d.quitClick("quit", false)
 	}
 	if err := d.probe(`check(el('email').value==='' && el('goal').value==='phone' && !el('trust').hidden,{emailLength:el('email').value.length,goal:el('goal').value,trustHidden:el('trust').hidden})`); err != nil {
 		return err
@@ -432,7 +467,7 @@ func (d *guiTestDriver) drive() error {
 		if err := d.probe(`check(!!document.querySelector('p.error[role="alert"]:not([hidden])') && el('advanced').open,{advancedOpen:el('advanced').open})`); err != nil {
 			return err
 		}
-		return d.click("quit")
+		return d.quitClick("quit", false)
 	}
 	if err := d.state("Connecting to your Seestar…", true, "connecting"); err != nil {
 		return err
@@ -506,7 +541,7 @@ func (d *guiTestDriver) drive() error {
 		if err := d.state("Could not connect", false, "credential-rejected"); err != nil {
 			return err
 		}
-		return d.click("quit")
+		return d.quitClick("quit", false)
 	case "activate":
 		d.w.Hide()
 		if err := d.mark("trigger"); err != nil {
@@ -575,7 +610,7 @@ func (d *guiTestDriver) drive() error {
 		if err := d.state(errorCopy("release"), false, "release-uncertain"); err != nil {
 			return err
 		}
-		return d.click("quit")
+		return d.quitClick("quit", false)
 	case "computer", "incompatible", "saved-password", "save-denied", "save-timeout", "remove-denied", "remove-timeout", "settings-failure", "browser-copy", "details", "lost-controls":
 	case "quit-ready", "quit-connecting":
 	default:

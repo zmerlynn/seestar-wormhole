@@ -86,7 +86,7 @@ func (d *guiTestDriver) telescopePicker() error {
 		return err
 	}
 
-	return d.click("quit")
+	return d.quitClick("quit", false)
 }
 
 const guiTestDiscoveryPickerProbe = `check(el('device-choice').children[0].textContent==='Find on my account' && !el('selection-help').hidden && el('selection-help').textContent==='Connect uses your only telescope, or asks which one if there are several.' && el('device-choice').getAttribute('aria-describedby')==='selection-help',{})`
