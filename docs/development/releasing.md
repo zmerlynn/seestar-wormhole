@@ -77,7 +77,8 @@ native SDKs, packaging, signatures and notarization can change their bytes.
 
 ## Mac signing and notarization
 
-Before building or packaging locally, activate a Python venv and run
+Building or packaging locally needs macOS 14 or later and Python 3.11 or
+later, for dmgbuild. First activate a Python venv and run
 `python3 -m pip install --require-hashes --only-binary :all: -r scripts/dmg-requirements.txt`.
 
 Run `./scripts/build-gui-mac.sh /absolute/output v0.5.0 <12-character-revision>`
