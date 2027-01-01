@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/git-pkgs/gitignore v1.4.1
-	github.com/hirochachacha/go-smb2/v2 v2.0.0-20261011164520-7f69f6587832
+	github.com/hirochachacha/go-smb2/v2 v2.0.0-beta.1
 	github.com/pion/dtls/v3 v3.1.16
 	github.com/pion/logging v0.2.4
 	github.com/pion/transport/v5 v5.1.7
