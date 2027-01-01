@@ -114,5 +114,5 @@ jobs:
       - name: Check reachable vulnerabilities
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           GOFLAGS=-mod=vendor "$(go env GOPATH)/bin/govulncheck" ./...

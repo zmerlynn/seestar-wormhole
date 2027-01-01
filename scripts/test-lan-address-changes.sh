@@ -20,7 +20,7 @@ cleanup() {
 }
 trap cleanup EXIT
 podman build --cpu-period 100000 --cpu-quota 200000 --memory 1g --iidfile "$tools_dir/image-id" -f - "$tools_dir" <<'CONTAINERFILE'
-FROM docker.io/library/alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
+FROM docker.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk add --no-cache bash iproute2 util-linux
 CONTAINERFILE
 podman run --rm --pull=never --network none --cpus 2 --memory 4g \
