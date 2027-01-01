@@ -78,7 +78,7 @@ github.com/godbus/dbus/v5/prop
 # github.com/google/uuid v1.6.0
 ## explicit
 github.com/google/uuid
-# github.com/hirochachacha/go-smb2/v2 v2.0.0-20261011164520-7f69f6587832
+# github.com/hirochachacha/go-smb2/v2 v2.0.0-beta.1
 ## explicit; go 1.27.0
 github.com/hirochachacha/go-smb2/v2
 github.com/hirochachacha/go-smb2/v2/auth
