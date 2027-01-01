@@ -16,15 +16,15 @@ mkdir -p "$task_cache" "$task_mod"
 task_tools=$(mktemp -d)
 trap 'podman rm -f "$task_name" >/dev/null 2>&1 || true; podman network rm -f "$task_name" >/dev/null 2>&1 || true; podman unshare rm -rf "$task_tools" 2>/dev/null || rm -rf "$task_tools"' EXIT
 podman build -t "$task_image" "$task_src/internal/copy/remote/testdata/samba"
-# rclone v1.75.2, checked against its release's SHA256SUMS.
+# rclone v1.76.1, checked against its release's SHA256SUMS.
 podman run --rm --pull=never -v "$task_tools:/tools:Z" -w /tools docker.io/library/golang:1.27 bash -euo pipefail -c '
  export DEBIAN_FRONTEND=noninteractive
  apt-get update -qq && apt-get install -y --no-install-recommends unzip >/dev/null
  arch=$(dpkg --print-architecture)
  case "$arch" in arm64|amd64) ;; *) echo "Unsupported fixture architecture: $arch" >&2; exit 1 ;; esac
- release=rclone-v1.75.2-linux-$arch
- curl --fail --location --retry 3 "https://downloads.rclone.org/v1.75.2/$release.zip" -o "$release.zip"
- curl --fail --location --retry 3 https://downloads.rclone.org/v1.75.2/SHA256SUMS -o SHA256SUMS
+ release=rclone-v1.76.1-linux-$arch
+ curl --fail --location --retry 3 "https://downloads.rclone.org/v1.76.1/$release.zip" -o "$release.zip"
+ curl --fail --location --retry 3 https://downloads.rclone.org/v1.76.1/SHA256SUMS -o SHA256SUMS
  awk -v file="$release.zip" '\''$2 == file {print; found=1} END {if (!found) exit 1}'\'' SHA256SUMS | sha256sum -c -
  unzip -q "$release.zip" && mv "$release/rclone" rclone && ./rclone version'
 # An internal network has no route out; only the two containers share it.

@@ -136,7 +136,7 @@ See [certificate selection and renewal](releasing.md#mac-signing-and-notarizatio
   against one disposable fixture, a guest-only, read-only share like the
   telescope's (Samba 4.19.5), built from `internal/copy/remote/testdata/samba`.
   It runs the copy packages' `smbintegration` tests, and, with
-  checksum-verified official rclone v1.75.2, guest listing/copy/download
+  checksum-verified official rclone v1.76.1, guest listing/copy/download
   comparison through the composed proxy, detecting same-size corruption.
   Building the fixture image and fetching rclone need network access; the
   tests run on a private Podman network. Ordinary `go test ./...` leaves
