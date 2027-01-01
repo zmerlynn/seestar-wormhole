@@ -89,7 +89,7 @@ func TestLANAddressChangesServer(t *testing.T) {
 		}
 		c.SetReadDeadline(time.Now().Add(30 * time.Second))
 		var finished bool
-		if err := json.UnmarshalRead(c, &finished, json.MatchCaseInsensitiveNames(true)); err != nil || !finished {
+		if err := json.UnmarshalDecode(jsontext.NewDecoder(c), &finished, json.MatchCaseInsensitiveNames(true)); err != nil || !finished {
 			t.Fatalf("recovery handshake: finished=%v err=%v", finished, err)
 		}
 	}
@@ -197,7 +197,7 @@ func TestLANAddressChangesClient(t *testing.T) {
 			}
 			defer ctrl.Close()
 			var refilled bool
-			if err := json.UnmarshalRead(ctrl, &refilled, json.MatchCaseInsensitiveNames(true)); err != nil || !refilled {
+			if err := json.UnmarshalDecode(jsontext.NewDecoder(ctrl), &refilled, json.MatchCaseInsensitiveNames(true)); err != nil || !refilled {
 				t.Fatalf("refill handshake: refilled=%v err=%v", refilled, err)
 			}
 		}
@@ -262,7 +262,7 @@ func TestLANAddressChangesClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	var tokens int
-	if err := json.UnmarshalRead(ctrl, &tokens, json.MatchCaseInsensitiveNames(true)); err != nil {
+	if err := json.UnmarshalDecode(jsontext.NewDecoder(ctrl), &tokens, json.MatchCaseInsensitiveNames(true)); err != nil {
 		t.Fatal(err)
 	}
 	want, err := strconv.Atoi(os.Getenv("LAN_DISCOVERY_TOKENS"))
